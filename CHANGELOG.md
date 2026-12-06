@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.2.7
+
+- Aligned `Glacier.Gpu` dependency to `1.3.0`.
+
 ## v1.2.6
 
 - **Documentation & Cleanup:** Eliminated bare `catch {}` blocks across `GpuPolarisAccelerator` (`TryCudaCleanup`) and `StringKernels.Parsing` (`JsonException` / `InvalidOperationException` with `Trace.TraceWarning`), standardized documentation under `docs/`, and replaced static tables with reproducible `FullSuiteBenchmark` measurements covering I/O and GPU vector math.

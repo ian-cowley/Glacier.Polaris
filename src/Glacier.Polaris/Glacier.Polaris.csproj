@@ -4,8 +4,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <!-- NuGet Packaging Properties -->
-    <Version>1.2.6</Version>
-    <PackageReleaseNotes>v1.2.6: Kleene 3-valued logic, null-safe integer division, GroupBy/Join validity masks, ReDoS regex timeout, and dependency alignment.</PackageReleaseNotes>
+    <Version>1.2.7</Version>
+    <PackageReleaseNotes>v1.2.7: Aligned Glacier.Gpu 1.3.0 dependency.</PackageReleaseNotes>
     <PackageId>Glacier.Polaris</PackageId>
     <Authors>Ian Cowley</Authors>
     <Company>Glacier</Company>
