@@ -7,39 +7,39 @@
     --font-heading: 'Outfit', sans-serif;
     --font-body: 'Inter', sans-serif;
 
-    /* Theme Tokens - Dark Mode (Default) */
-    --bg-base: #0a0c14;
-    --bg-mesh-1: rgba(30, 60, 240, 0.25);
-    --bg-mesh-2: rgba(140, 20, 252, 0.25);
-    --bg-mesh-3: rgba(10, 220, 190, 0.2);
+    /* Theme Tokens - Matte Obsidian Dark (Default) */
+    --bg-base: #0f1014;
+    --bg-mesh-1: rgba(6, 182, 212, 0.14);
+    --bg-mesh-2: rgba(8, 145, 178, 0.12);
+    --bg-mesh-3: rgba(16, 185, 129, 0.08);
 
-    --glass-bg: rgba(18, 22, 38, 0.65);
-    --glass-border: rgba(255, 255, 255, 0.08);
-    --glass-border-hover: rgba(255, 255, 255, 0.18);
-    --glass-shadow: 0 8px 32px 0 rgba(0, 0, 0, 0.4);
+    --glass-bg: #181a20;
+    --glass-border: #232630;
+    --glass-border-hover: #2b2f3a;
+    --glass-shadow: 0 8px 32px 0 rgba(0, 0, 0, 0.45);
 
-    --text-primary: #ffffff;
-    --text-secondary: #94a3b8;
-    --text-muted: #64748b;
+    --text-primary: #e5e7eb;
+    --text-secondary: #9ca3af;
+    --text-muted: #8b93a3;
 
-    --primary-gradient: linear-gradient(135deg, #3b82f6 0%, #8b5cf6 100%);
-    --card-radius: 20px;
+    --primary-gradient: linear-gradient(135deg, #22d3ee 0%, #0891b2 100%);
+    --card-radius: 16px;
 }
 
 [data-bs-theme="light"] {
-    --bg-base: #f1f5f9;
-    --bg-mesh-1: rgba(59, 130, 246, 0.2);
-    --bg-mesh-2: rgba(139, 92, 246, 0.2);
-    --bg-mesh-3: rgba(16, 185, 129, 0.15);
+    --bg-base: #f8fafc;
+    --bg-mesh-1: rgba(2, 132, 199, 0.12);
+    --bg-mesh-2: rgba(8, 145, 178, 0.1);
+    --bg-mesh-3: rgba(5, 150, 105, 0.08);
 
-    --glass-bg: rgba(255, 255, 255, 0.7);
-    --glass-border: rgba(0, 0, 0, 0.08);
-    --glass-border-hover: rgba(0, 0, 0, 0.18);
-    --glass-shadow: 0 8px 32px 0 rgba(30, 41, 59, 0.1);
+    --glass-bg: #ffffff;
+    --glass-border: #cbd5e1;
+    --glass-border-hover: #94a3b8;
+    --glass-shadow: 0 8px 24px 0 rgba(15, 23, 42, 0.08);
 
     --text-primary: #0f172a;
-    --text-secondary: #475569;
-    --text-muted: #94a3b8;
+    --text-secondary: #334155;
+    --text-muted: #475569;
 }
 
 /* Base Body Styles */
@@ -53,6 +53,7 @@ body {
     overflow-x: hidden;
     position: relative;
     transition: background-color 0.4s ease, color 0.4s ease;
+    font-variant-numeric: tabular-nums;
 }
 
 h1, h2, h3, h4, h5, h6 {
@@ -107,14 +108,14 @@ h1, h2, h3, h4, h5, h6 {
 .brand-logo {
     width: 38px;
     height: 38px;
-    background: var(--primary-gradient);
+    background: #131419;
+    border: 1px solid #232630;
     border-radius: 10px;
     display: flex;
     align-items: center;
     justify-content: center;
     font-size: 1.2rem;
-    color: white;
-    box-shadow: 0 4px 15px rgba(59, 130, 246, 0.4);
+    color: #22d3ee;
 }
 
 .brand-text {
@@ -155,10 +156,10 @@ h1, h2, h3, h4, h5, h6 {
 }
 
 .btn-gradient {
-    background: var(--primary-gradient);
-    border: none;
-    color: white;
-    font-weight: 600;
+    background: #06b6d4;
+    border: 1px solid #22d3ee;
+    color: #06131a;
+    font-weight: 700;
     padding: 12px 24px;
     border-radius: 12px;
     transition: all 0.3s ease;
@@ -166,8 +167,9 @@ h1, h2, h3, h4, h5, h6 {
 
 .btn-gradient:hover {
     transform: translateY(-2px);
-    box-shadow: 0 8px 20px rgba(99, 102, 241, 0.4);
-    opacity: 0.95;
+    background: #22d3ee;
+    color: #06131a;
+    box-shadow: 0 8px 20px rgba(6, 182, 212, 0.35);
 }
 
 /* Badge */

@@ -2,13 +2,14 @@
 
 # Glacier.Polaris
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![.NET 10](https://img.shields.io/badge/.NET-10.0-purple.svg)](https://dotnet.microsoft.com/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-0891b2.svg)](LICENSE)
+[![.NET 10+](https://img.shields.io/badge/.NET-10%2B-512bd4.svg)](https://dotnet.microsoft.com/)
 [![Native AOT](https://img.shields.io/badge/Native%20AOT-Ready-brightgreen.svg)](https://learn.microsoft.com/dotnet/core/deploying/native-aot/)
 [![NuGet Version](https://img.shields.io/nuget/v/Glacier.Polaris.svg)](https://www.nuget.org/packages/Glacier.Polaris/)
 [![NuGet Downloads](https://img.shields.io/nuget/dt/Glacier.Polaris.svg)](https://www.nuget.org/packages/Glacier.Polaris/)
+[![Website](https://img.shields.io/badge/Website-glaciersoftware.dev-06b6d4.svg)](https://glaciersoftware.dev/)
 
-`Glacier.Polaris` is a fast, in-process DataFrame library for C# and .NET 10, inspired by [Polars](https://github.com/pola-rs/polars).
+`Glacier.Polaris` is a fast, in-process DataFrame library for C# and .NET 10+, inspired by [Polars](https://github.com/pola-rs/polars).
 
 If you work with tabular data in .NET—filtering millions of rows, joining tables, running rolling windows, or transforming CSV, Parquet, and JSON files—Polaris gives you a strongly typed columnar query engine without leaving C# or shelling out to Python. Write lazy pipelines that optimize themselves before executing, or run eager operations directly in memory and ship everything inside a single Native AOT executable with no C++ runtime attached.
 

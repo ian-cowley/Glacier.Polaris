@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <style>
+    .crest-left { fill: #22d3ee; }
+    .crest-right { fill: #06b6d4; }
+    .crest-core { fill: #0891b2; }
+    @media (prefers-color-scheme: light) {
+      .crest-left { fill: #0284c7; }
+      .crest-right { fill: #0891b2; }
+      .crest-core { fill: #0e7490; }
+    }
+  </style>
+  <path class="crest-left" d="M32 6 L8 56 L22 56 L32 27 Z" />
+  <path class="crest-right" d="M32 6 L56 56 L42 56 L32 27 Z" />
+  <path class="crest-core" d="M32 35 L25 56 L39 56 Z" />
+</svg>

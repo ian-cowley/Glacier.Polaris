@@ -3,7 +3,8 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Glacier.Polaris Studio - Next-Gen DataFrame Analytics</title>
+    <title>Glacier.Polaris Studio - .NET 10+ DataFrame Analytics</title>
+    <link rel="icon" type="image/svg+xml" href="favicon.svg">
     <!-- Google Fonts -->
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -23,11 +24,17 @@
     <nav class="navbar navbar-expand-lg glass-navbar fixed-top">
         <div class="container-fluid px-4">
             <a class="navbar-brand d-flex align-items-center gap-2" href="#">
-                <div class="brand-logo"><i class="bi bi-cpu-fill"></i></div>
+                <div class="brand-logo" aria-hidden="true">
+                    <svg width="20" height="20" viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg">
+                        <path d="M32 6 L8 56 L22 56 L32 27 Z" fill="#22d3ee" />
+                        <path d="M32 6 L56 56 L42 56 L32 27 Z" fill="#06b6d4" />
+                        <path d="M32 35 L25 56 L39 56 Z" fill="#0891b2" />
+                    </svg>
+                </div>
                 <span class="brand-text">Glacier<span class="text-gradient">.Polaris</span></span>
             </a>
             <div class="d-flex align-items-center gap-3">
-                <span class="badge glass-badge"><i class="bi bi-lightning-charge-fill text-warning"></i> .NET 10.0 Engine</span>
+                <span class="badge glass-badge">.NET 10+ Engine</span>
                 <button id="themeToggle" class="btn btn-glass btn-icon" title="Toggle Theme">
                     <i class="bi bi-sun-fill light-icon"></i>
                     <i class="bi bi-moon-fill dark-icon"></i>
@@ -336,7 +343,7 @@
     <footer class="glass-footer text-center py-4 mt-auto">
         <div class="container">
             <p class="mb-0 text-secondary">
-                Powered by <strong class="text-light">Glacier.Polaris</strong> DataFrame Engine • Built for .NET 10.0 Minimal APIs
+                Powered by <strong class="text-light">Glacier.Polaris</strong> DataFrame Engine • <strong>Glacier Software</strong> (.NET 10+ Minimal APIs)
             </p>
         </div>
     </footer>
