@@ -30,7 +30,7 @@
 
 ---
 
-## Part 1: Feature Parity Matrix (Comprehensive)
+## Part 1: Feature Parity Matrix (Full Snapshot)
 
 ### 1.1 Data Types
 

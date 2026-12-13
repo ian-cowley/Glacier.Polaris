@@ -1,4 +1,4 @@
-# Glacier.Polaris vs Python Polars: Comprehensive Feature & Performance Comparison
+# Glacier.Polaris vs Python Polars: Full Feature & Performance Comparison
 
 **Date:** 2026-05-11
 **C# Version:** Glacier.Polaris (.NET 10.0)
@@ -11,7 +11,7 @@
 
 ## Part 1: Feature Parity Matrix
 
-This is a comprehensive inventory of Python Polars DataFrame/Series APIs and whether the C# port (Glacier.Polaris) implements them.
+This is a full inventory of Python Polars DataFrame/Series APIs and whether the C# port (Glacier.Polaris) implements them.
 
 | Feature | Python Polars | C# Glacier.Polaris | Notes |
 |---|---|---|---|

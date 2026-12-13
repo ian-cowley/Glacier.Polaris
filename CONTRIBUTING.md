@@ -55,7 +55,7 @@ If you add a new feature that has a Python Polars equivalent, please add a parit
 
 ## Pull Request Process
 
-1. Ensure your code builds and all tests pass
+1. Verify your code builds and all tests pass
 2. Update documentation if you're adding or changing public API surface
 3. Write a clear PR description explaining what your changes do and why
 4. Link any related issues

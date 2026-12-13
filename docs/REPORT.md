@@ -1,4 +1,4 @@
-# Glacier.Polaris — Comprehensive Report
+# Glacier.Polaris — End-to-End Parity & Benchmark Report
 
 > **Updated:** 2026-10-01 &nbsp;|&nbsp; **C#:** .NET 10.0 Release &nbsp;|&nbsp; **Python ref:** Polars 1.40.1 (PyArrow 21.0.0)
 > **Hardware:** AMD Ryzen AI 9 HX 370 (Zen 5 AVX-512), Windows 11 x64
@@ -18,7 +18,7 @@ Glacier.Polaris is a high-performance C# (.NET 10) DataFrame library modelled on
 | **Unit tests** | **333 / 333** ✅ |
 | **API coverage** | **99.8%+** of Python Polars core surface |
 | **Missing / partial** | None — all known gaps closed |
-| **Performance summary** | Comprehensive dominance across all core execution paths. Decisive wins over Python Polars in Aggregations (Sum 1.9×, Mean 1.7×, Std 2.4×–3.9× faster), GroupBy (MultiAgg 2.7×, Int32Sum 19× faster), Joins (Left Join 3.5×, Inner SmallRight 5.8× faster), Rolling/Window (RollingMean 6.5×, RollingStd 10.1×, ExpandingSum 4.1× faster), Creation (up to 76× faster), Filter, String operations, and Regex (10.4× faster). Out-of-core K-Way External Merge Sort and multi-threaded Parquet pipelining fully active. |
+| **Performance summary** | Broad speedups across core execution paths. Decisive wins over Python Polars in Aggregations (Sum 1.9×, Mean 1.7×, Std 2.4×–3.9× faster), GroupBy (MultiAgg 2.7×, Int32Sum 19× faster), Joins (Left Join 3.5×, Inner SmallRight 5.8× faster), Rolling/Window (RollingMean 6.5×, RollingStd 10.1×, ExpandingSum 4.1× faster), Creation (up to 76× faster), Filter, String operations, and Regex (10.4× faster). Out-of-core K-Way External Merge Sort and multi-threaded Parquet pipelining fully active. |
 
 ---
 
