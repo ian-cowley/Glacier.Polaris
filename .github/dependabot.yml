@@ -26,3 +26,5 @@ updates:
     ignore:
       - dependency-name: "Microsoft.Data.SqlClient"
         update-types: ["version-update:semver-major"]
+      - dependency-name: "Parquet.Net"
+        update-types: ["version-update:semver-major"]
