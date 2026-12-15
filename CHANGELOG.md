@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.2.8
+
+- Aligned `Glacier.Formats` (`2.0.0`) and `Glacier.Gpu` (`2.0.0`) dependencies.
+
 ## v1.2.7
 
 - Aligned `Glacier.Gpu` dependency to `1.3.0`.
