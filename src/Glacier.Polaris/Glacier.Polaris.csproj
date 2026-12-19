@@ -19,6 +19,7 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <IsAotCompatible>true</IsAotCompatible>
     <EnableTrimAnalyzer>true</EnableTrimAnalyzer>
+    <EnableAotAnalyzer>true</EnableAotAnalyzer>
     <TieredPGO>true</TieredPGO>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <NoWarn Condition="!$(NoWarn.Contains('CS1591'))">$(NoWarn);CS1591</NoWarn>

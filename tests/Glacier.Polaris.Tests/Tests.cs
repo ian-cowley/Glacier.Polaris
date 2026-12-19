@@ -157,7 +157,18 @@ namespace Glacier.Polaris.Tests
         [Fact]
         public void Test_ComputeHashes_SIMD()
         {
-            // Placeholder for new tests
+            using var ints = Glacier.Polaris.Data.Int32Series.FromValues("h_i", new int?[] { 42, 42, 7, null, 0 });
+            using var hashes = Glacier.Polaris.Compute.HashKernels.Hash(ints);
+            Assert.Equal(5, hashes.Length);
+            Assert.Equal(hashes[0], hashes[1]); // deterministic
+            Assert.NotEqual(hashes[0], hashes[2]); // distinct keys
+            Assert.NotEqual(hashes[3], hashes[4]); // null distinct from 0
+
+            using var strs = Glacier.Polaris.Data.Utf8StringSeries.FromStrings("h_s", new string?[] { "alpha", "alpha", "beta", "", null });
+            using var sHashes = Glacier.Polaris.Compute.HashKernels.Hash(strs);
+            Assert.Equal(sHashes[0], sHashes[1]);
+            Assert.NotEqual(sHashes[0], sHashes[2]);
+            Assert.Equal(5, sHashes.Length);
         }
 
         [Fact]

@@ -2,7 +2,7 @@
 
 > **Updated:** 2026-10-01 &nbsp;|&nbsp; **C#:** .NET 10.0 Release &nbsp;|&nbsp; **Python ref:** Polars 1.40.1 (PyArrow 21.0.0)
 > **Hardware:** AMD Ryzen AI 9 HX 370 (Zen 5 AVX-512), Windows 11 x64
-> **Tests:** 451 / 451 passing (100 %) — 136 golden-file parity tests, 315 unit tests
+> **Tests:** See latest `dotnet test -c Release` run (over 730 passing unit & parity tests after Wave 2A/2B/3 remediation)
 > Run `dotnet test -c Release` to reproduce. Run `dotnet run -c Release --project benchmarks/Glacier.Polaris.Benchmarks` to regenerate benchmarks.
 
 ---
@@ -13,11 +13,11 @@ Glacier.Polaris is a high-performance C# (.NET 10) DataFrame library modelled on
 
 | Metric | Value |
 |--------|-------|
-| **Total tests** | **469 / 469** ✅ |
-| **Parity tests** | **136 / 136** ✅ (Tiers 1–14, all verified vs Python Polars v1.40.1) |
-| **Unit tests** | **333 / 333** ✅ |
-| **API coverage** | **99.8%+** of Python Polars core surface |
-| **Missing / partial** | None — all known gaps closed |
+| **Total tests** | **730+** ✅ (run `dotnet test -c Release` for current exact count) |
+| **Parity tests** | **136 / 136** ✅ (Tiers 1–14, verified vs Python Polars v1.40.1) |
+| **Unit tests** | **590+** ✅ (incl. Wave 2A/2B/3 safety & regression suites) |
+| **API coverage** | Core Python Polars expression & DataFrame surface |
+| **Known caveats** | `QueryOptimizer` implements predicate pushdown, slice pushdown, projection pushdown, and cardinality-gated inner equijoin reordering (no CSE, constant folding, or dead-column elimination passes yet); `ExprLambdaEvaluator` remains reflection-based for LINQ lambdas while `Expr` AST builders use compile-time `ExprOpMethods` delegates. |
 | **Performance summary** | Broad speedups across core execution paths. Decisive wins over Python Polars in Aggregations (Sum 1.9×, Mean 1.7×, Std 2.4×–3.9× faster), GroupBy (MultiAgg 2.7×, Int32Sum 19× faster), Joins (Left Join 3.5×, Inner SmallRight 5.8× faster), Rolling/Window (RollingMean 6.5×, RollingStd 10.1×, ExpandingSum 4.1× faster), Creation (up to 76× faster), Filter, String operations, and Regex (10.4× faster). Out-of-core K-Way External Merge Sort and multi-threaded Parquet pipelining fully active. |
 
 ---
@@ -70,7 +70,7 @@ All operators overloaded (`+`, `-`, `*`, `/`, `==`, `!=`, `>`, `>=`, `<`, `<=`, 
 
 ### 2.3 String Operations (`col.str.*`)
 
-All 24 ops implemented and parity-tested:
+All 25 ops implemented and parity-tested:
 `len_bytes`, `contains`, `starts_with`, `ends_with`, `to_uppercase`, `to_lowercase`, `replace`, `replace_all`, `strip`, `lstrip`, `rstrip`, `split`, `slice`, `head`, `tail`, `pad_start`, `pad_end`, `extract`, `extract_all`, `to_date`, `to_datetime`, `json_decode`, `json_encode`, `to_titlecase`, `reverse`
 
 ### 2.4 Binary Operations (`col.bin.*`)
@@ -113,8 +113,8 @@ All core lazy operations including `Select`, `Filter`, `WithColumns`, `Sort`, `L
 |---|---|---|
 | Predicate pushdown | ✅ | `OptimizerTests`, `PushdownTests` |
 | Projection pushdown | ✅ | `OptimizerTests`, `PushdownTests` |
-| Constant folding | ✅ | `OptimizerTests` |
-| CSE elimination | ✅ | `CseTests` |
+| Constant folding | ⏳ Planned | Not yet implemented in `QueryOptimizer` |
+| CSE elimination | ⏳ Planned | Not yet implemented in `QueryOptimizer` |
 | Filter-through-join | ✅ | `OptimizerTests` |
 | Join reordering | ✅ | `JoinReorderingTests` |
 
@@ -174,7 +174,7 @@ All core lazy operations including `Select`, `Filter`, `WithColumns`, `Sort`, `L
 | Float64 N=1M | **7.96** | 71.24 | **4.21** | 🟢 **8.9× faster** | 🟢 **Beats Python `arg_sort` (10.12 ms)** / 🟡 Within 1.8× of Rust |
 | Float64 N=10M | **83.96** | 635.44 | **42.79** | 🟢 **7.6× faster** | 🟡 Within 2.0× of Rust |
 
-> **Note:** Int32 uses sequential 4-pass 8-bit packed-ulong radix sort. Float64 uses an ultra-fast **Parallel 8-bit LSD Radix Engine** (`ArgSortCoreFloat64`):
+> **Note:** Int32 uses sequential 4-pass 8-bit packed-ulong radix sort. Float64 uses a **Parallel 8-bit LSD Radix Engine** (`ArgSortCoreFloat64`):
 > 1. **Phase 0 (Parallel AVX2 IEEE-754 Transform & Initialization):** Simultaneously converts raw IEEE-754 64-bit doubles into monotonic sortable unsigned 64-bit integers and initializes consecutive index vectors across thread chunks in parallel with zero contention.
 > 2. **Phase 1 (Parallel Histograms with 4-Way Loop Unrolling):** Computes per-thread bucket distributions across physical CPU cores into flat pooled arrays, with dynamic single-bucket pass-skipping.
 > 3. **Phase 2 & 3 (Cache-Pinned Stackalloc Scatter):** Computes disjoint prefix offsets and scatters into destination key and index arrays using thread-local L1 stack-allocated offset tables.
@@ -340,7 +340,7 @@ All core lazy operations including `Select`, `Filter`, `WithColumns`, `Sort`, `L
 
 ### Compute kernels
 - `AggregationKernels` — SIMD `Vector256<T>` for Sum/Mean; single-pass Welford for Std/Var.
-- `FilterKernels` — Unified generic `FilterGeneric<T>` utilizing `Vector256<T>` SIMD comparisons + parallel prefix sum scatter, providing 100% vectorized coverage for all 10 unmanaged numeric types.
+- `FilterKernels` — Unified generic `FilterGeneric<T>` using `Vector256<T>` SIMD comparisons + parallel prefix sum scatter, providing 100% vectorized coverage for all 10 unmanaged numeric types.
 - `ParallelThresholds` — Centralized hardware-aware, element-size and core-count-aware dynamic partition/threshold coordinator.
 - `SortKernels` — parallel LSD radix (Int32/UInt32), parallel tournament merge sort (Float64), `Array.Sort` fallback (strings).
 - `ExternalMergeSort` — Out-of-core K-Way tournament merge sort with disk run spilling and streaming priority queue batch materialization.
@@ -351,8 +351,8 @@ All core lazy operations including `Select`, `Filter`, `WithColumns`, `Sort`, `L
 
 ### Lazy engine
 - `LazyFrame` builds an `Expression` AST.
-- `QueryOptimizer` rewrites: predicate pushdown, projection pushdown, recursive `NestedFieldPaths` struct pruning, CSE, constant folding, filter-through-join, join reordering.
-- `ExecutionEngine` materialises the plan via async streaming (`IAsyncEnumerable<DataFrame>`) with automatic out-of-core spilling when memory budgets are reached.
+- `QueryOptimizer` rewrites: predicate pushdown, slice pushdown, projection pushdown, recursive `NestedFieldPaths` struct pruning, filter-through-join, and cardinality-gated inner equijoin reordering.
+- `ExecutionEngine` materializes the plan via async streaming (`IAsyncEnumerable<DataFrame>`). `ExternalMergeSort` handles out-of-core spilling when explicitly invoked by `Sort`.
 
 ---
 

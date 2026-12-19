@@ -47,22 +47,23 @@ flowchart TD
 
 ## Native AOT Design
 
-- **`ExprLambdaEvaluator`:** Walks LINQ `Expression<Func<Expr, Expr>>` trees directly rather than calling `LambdaExpression.Compile()`, avoiding runtime IL emission (`IL3050`) under Native AOT.
+- **`ExprOpMethods` (Zero `GetMethod` Reflection):** All `Expr` AST builders reference compile-time typed static delegates (`((Func<..., Expr>)Expr.*Op).Method`) cached once in `ExprOpMethods`, eliminating runtime `Type.GetMethod(...)` calls.
+- **`ExprLambdaEvaluator`:** Walks LINQ `Expression<Func<Expr, Expr>>` trees directly rather than calling `LambdaExpression.Compile()`, avoiding runtime IL emission (`IL3050`). Note that dynamic member/method/constructor invocation inside user-supplied expression trees still uses reflection and is not trim-safe for arbitrary lambdas.
 - **Constant AST Payloads:** Multi-expression operators (`Select`, `WithColumns`, `Agg`, `Coalesce`, `Struct.WithFields`, `GroupBy`) store typed `Expression.Constant(exprs, typeof(Expr[]))` / `Expression.Constant(columns, typeof(string[]))` nodes instead of `Expression.NewArrayInit`.
 - **Static Type Dispatch:** Series cloning (`CloneEmpty`, `UniqueKernels.CreateSeriesForTake`, `CloneWithName`), external merge sort deserialization, and `DataFrame.ToDataTable()` switch exhaustively over concrete `ISeries` implementations with zero `Activator.CreateInstance` or `Type.GetType` calls.
 - **Reflection-Free JSON Encoding:** `StringKernels.JsonEncode` writes directly via `Utf8JsonWriter`.
 
 ## Relational `QueryOptimizer` (`src/Glacier.Polaris/QueryOptimizer.cs`)
 
-`QueryOptimizer` applies four semantics-preserving passes over `LazyFrame` plans:
+`QueryOptimizer` applies four semantics-preserving passes over `LogicalPlanNode` trees:
 
-1. **Predicate Pushdown (`PredicatePushdownVisitor`):**
+1. **Predicate Pushdown (`PushdownPredicates`):**
    - *`Filter -> Select` guard:* Blocks pushdown across aggregations, window functions (`.Over(...)`), row-set-changing expressions (`Unique`, `DropNulls`), or filters referencing computed projections. Rewrites aliased pass-through references (`Col("x").Alias("y")` -> `x`) before pushing below `Select`.
-   - *`Filter -> Join` soundness:* Resolves left/right child schemas across `ScanCsvOp`, `ScanParquetOp`, `ScanJsonOp`, `DataFrameOp`, `SelectOp`, `WithColumnsOp`, `RenameOp`, `GroupByAggOp`, and nested `JoinOp`. Constant predicates are not pushed into non-preserved sides of `Left`/`Outer` joins; right-side filters are not pushed into `Left`/`Outer`/`Semi`/`Anti` joins; left-side filters are not pushed into `Outer` joins.
-   - *`Filter -> GroupByOp`:* Blocks pushing post-group filters blindly below `GroupByOp`.
-2. **Slice Pushdown (`SlicePushdownVisitor`):** Pushes `Limit(n)` through row-preserving `Select` operators and sets `nRows` on `ScanCsvOp`.
-3. **Projection Pushdown (`ColumnTrackerVisitor` + `ProjectionPushdownVisitor`):** Tracks required columns top-down across `SelectOp`, `FilterOp`, `WithColumnsOp`, `SortOp`, `TopKOp`, `GroupByOp`, `AggOp`, `GroupByAggOp`, `DropNullsOp`, `UniqueOp`, `JoinOp`, `ExplodeOp`, `UnnestOp`, and `RenameOp`. Treats `DropNulls(subset: null)`, `Unique(subset: null)`, `TransposeOp`, `PivotOp`, and `MapOp` as full-row barriers and pushes pruned column lists into `ScanCsvOp`, `ScanParquetOp`, and `ScanJsonOp`.
-4. **Inner-Join Reordering (`JoinReorderingVisitor`):** Reorders `(A ⋈ B) ⋈ C` into `(A ⋈ C) ⋈ B` strictly when both joins are `JoinType.Inner` on the same key and `|C| < |B|`, wrapping the reordered join in a column-restoring projection to keep output column names and order intact.
+   - *`Filter -> Join` soundness:* Resolves left/right child schemas across `ScanCsvPlanNode`, `ScanParquetPlanNode`, `ScanJsonPlanNode`, `DataFramePlanNode`, `SelectPlanNode`, `WithColumnsPlanNode`, `RenamePlanNode`, `AggPlanNode`, and nested `JoinPlanNode`. Constant predicates are not pushed into non-preserved sides of `Left`/`Outer` joins; right-side filters are not pushed into `Left`/`Outer`/`Semi`/`Anti` joins; left-side filters are not pushed into `Outer` joins.
+   - *`Filter -> GroupBy`:* Blocks pushing post-group filters blindly below `GroupByPlanNode`.
+2. **Slice Pushdown (`PushdownSlice`):** Pushes `Limit(n)` through row-preserving `Select` operators and sets `nRows` on `ScanCsvPlanNode`.
+3. **Projection Pushdown (`LogicalPlanColumnTracker` + `PushdownProjection`):** Tracks required columns top-down across plan nodes. Treats `DropNulls(subset: null)`, `Unique(subset: null)`, `TransposePlanNode`, `PivotPlanNode`, and `MapPlanNode` as full-row barriers and pushes pruned column lists into `ScanCsvPlanNode`, `ScanParquetPlanNode`, and `ScanJsonPlanNode`.
+4. **Inner-Join Reordering (`ReorderJoins`):** Reorders `(A ⋈ B) ⋈ C` into `A ⋈ (B ⋈ C)` strictly when both joins are `JoinType.Inner` on the same single key, schemas resolve cleanly, and `CardinalityEstimator.Estimate(B ⋈ C) < CardinalityEstimator.Estimate(A ⋈ B)`. Wraps with a column-order-restoring `SelectPlanNode` when output column order changes.
 
 ## Compute Kernels & Streaming I/O (`src/Glacier.Polaris/Compute/`, `IO/`)
 
