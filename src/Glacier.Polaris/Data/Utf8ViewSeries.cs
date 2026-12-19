@@ -1,0 +1,390 @@
+using System;
+using System.Buffers;
+using System.Collections.Generic;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+using Glacier.Formats.Arrow;
+using Glacier.Polaris.Memory;
+
+namespace Glacier.Polaris.Data
+{
+    /// <summary>
+    /// Columnar UTF-8 string series backed by 16-byte Umbra/German-style <see cref="StringView16"/> descriptors
+    /// and immutable chunked UTF-8 byte buffers for out-of-line strings (&gt; 12 bytes).
+    /// </summary>
+    public sealed class Utf8ViewSeries : ISeries
+    {
+        public string Name { get; private set; }
+        public void Rename(string name) => Name = name;
+        public Type DataType => typeof(string);
+        public int Length { get; }
+
+        private readonly IMemoryOwner<StringView16> _views;
+        private readonly byte[][] _buffers;
+        private readonly ValidityMask _validityMask;
+        private int _disposed;
+
+        public ValidityMask ValidityMask
+        {
+            get
+            {
+                ObjectDisposedException.ThrowIf(_disposed != 0, this);
+                return _validityMask;
+            }
+        }
+
+        public ReadOnlySpan<StringView16> Views
+        {
+            get
+            {
+                ObjectDisposedException.ThrowIf(_disposed != 0, this);
+                return _views.Memory.Span.Slice(0, Length);
+            }
+        }
+
+        public Memory<StringView16> ViewsMemory
+        {
+            get
+            {
+                ObjectDisposedException.ThrowIf(_disposed != 0, this);
+                return _views.Memory.Slice(0, Length);
+            }
+        }
+
+        public ReadOnlySpan<byte[]> DataBuffers
+        {
+            get
+            {
+                ObjectDisposedException.ThrowIf(_disposed != 0, this);
+                return _buffers;
+            }
+        }
+
+        public Utf8ViewSeries(string name, int length)
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(length);
+            Name = name;
+            Length = length;
+            _views = new MemoryOwnerColumn<StringView16>(length, clear: true);
+            _buffers = Array.Empty<byte[]>();
+            _validityMask = new ValidityMask(length);
+        }
+
+        internal Utf8ViewSeries(string name, int length, IMemoryOwner<StringView16> views, byte[][] buffers, ValidityMask validityMask)
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(length);
+            Name = name;
+            Length = length;
+            _views = views;
+            _buffers = buffers;
+            _validityMask = validityMask;
+        }
+
+        /// <summary>Constructs a <see cref="Utf8ViewSeries"/> from managed strings, inlining all &lt;= 12 UTF-8 byte values.</summary>
+        public static Utf8ViewSeries FromStrings(string name, string?[] values)
+        {
+            ArgumentNullException.ThrowIfNull(values);
+            int len = values.Length;
+            var viewsOwner = new MemoryOwnerColumn<StringView16>(len, clear: true);
+            var views = viewsOwner.Memory.Span;
+            var mask = new ValidityMask(len);
+
+            long outlineBytes = 0;
+            for (int i = 0; i < len; i++)
+            {
+                string? s = values[i];
+                if (s == null) continue;
+                int byteLen = Encoding.UTF8.GetByteCount(s);
+                if (byteLen > StringView16.InlineCapacity)
+                    outlineBytes = checked(outlineBytes + byteLen);
+            }
+
+            if (outlineBytes > Array.MaxLength)
+            {
+                viewsOwner.Dispose();
+                throw new InvalidOperationException("Total out-of-line UTF-8 bytes exceed maximum single array size.");
+            }
+
+            byte[] outlineBuf = outlineBytes > 0 ? new byte[(int)outlineBytes] : Array.Empty<byte>();
+            Span<byte> inlineScratch = stackalloc byte[StringView16.InlineCapacity];
+            int cursor = 0;
+
+            for (int i = 0; i < len; i++)
+            {
+                string? s = values[i];
+                if (s == null)
+                {
+                    mask.SetNull(i);
+                    continue;
+                }
+
+                int byteLen = Encoding.UTF8.GetByteCount(s);
+                if (byteLen <= StringView16.InlineCapacity)
+                {
+                    int written = Encoding.UTF8.GetBytes(s.AsSpan(), inlineScratch);
+                    views[i] = StringView16.FromInline(inlineScratch.Slice(0, written));
+                }
+                else
+                {
+                    int written = Encoding.UTF8.GetBytes(s.AsSpan(), outlineBuf.AsSpan(cursor, byteLen));
+                    uint prefix = StringView16.ReadPrefix(outlineBuf.AsSpan(cursor, written));
+                    views[i] = StringView16.FromOutline(written, prefix, 0, cursor);
+                    cursor += written;
+                }
+            }
+
+            var buffers = outlineBuf.Length > 0 ? new[] { outlineBuf } : Array.Empty<byte[]>();
+            return new Utf8ViewSeries(name, len, viewsOwner, buffers, mask);
+        }
+
+        /// <summary>Creates an independently owned <see cref="Utf8ViewSeries"/> copied from a <see cref="Utf8StringSeries"/>.</summary>
+        public static Utf8ViewSeries FromUtf8Series(Utf8StringSeries source)
+        {
+            ArgumentNullException.ThrowIfNull(source);
+            int len = source.Length;
+            var viewsOwner = new MemoryOwnerColumn<StringView16>(len, clear: true);
+            var views = viewsOwner.Memory.Span;
+            var mask = new ValidityMask(len);
+            if (source.ValidityMask.HasNulls)
+                mask.CopyFrom(source.ValidityMask);
+
+            long outlineBytes = 0;
+            for (int i = 0; i < len; i++)
+            {
+                if (source.ValidityMask.IsNull(i)) continue;
+                int bl = source.GetStringSpan(i).Length;
+                if (bl > StringView16.InlineCapacity)
+                    outlineBytes = checked(outlineBytes + bl);
+            }
+
+            if (outlineBytes > Array.MaxLength)
+            {
+                viewsOwner.Dispose();
+                throw new InvalidOperationException("Total out-of-line UTF-8 bytes exceed maximum single array size.");
+            }
+
+            byte[] outlineBuf = outlineBytes > 0 ? new byte[(int)outlineBytes] : Array.Empty<byte>();
+            int cursor = 0;
+
+            for (int i = 0; i < len; i++)
+            {
+                if (source.ValidityMask.IsNull(i)) continue;
+                ReadOnlySpan<byte> span = source.GetStringSpan(i);
+                if (span.Length <= StringView16.InlineCapacity)
+                {
+                    views[i] = StringView16.FromInline(span);
+                }
+                else
+                {
+                    span.CopyTo(outlineBuf.AsSpan(cursor, span.Length));
+                    uint prefix = StringView16.ReadPrefix(span);
+                    views[i] = StringView16.FromOutline(span.Length, prefix, 0, cursor);
+                    cursor += span.Length;
+                }
+            }
+
+            var buffers = outlineBuf.Length > 0 ? new[] { outlineBuf } : Array.Empty<byte[]>();
+            return new Utf8ViewSeries(source.Name, len, viewsOwner, buffers, mask);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public ReadOnlySpan<byte> GetSpan(int i)
+        {
+            ObjectDisposedException.ThrowIf(_disposed != 0, this);
+            if ((uint)i >= (uint)Length) throw new ArgumentOutOfRangeException(nameof(i));
+            if (_validityMask.IsNull(i)) return ReadOnlySpan<byte>.Empty;
+            return StringView16.ResolveSpan(in _views.Memory.Span[i], _buffers);
+        }
+
+        public string? GetString(int i)
+        {
+            ObjectDisposedException.ThrowIf(_disposed != 0, this);
+            if ((uint)i >= (uint)Length) throw new ArgumentOutOfRangeException(nameof(i));
+            if (_validityMask.IsNull(i)) return null;
+            return Encoding.UTF8.GetString(StringView16.ResolveSpan(in _views.Memory.Span[i], _buffers));
+        }
+
+        public object? Get(int i) => GetString(i);
+
+        public ISeries CloneEmpty(int length)
+        {
+            ObjectDisposedException.ThrowIf(_disposed != 0, this);
+            return new Utf8ViewSeries(Name, length);
+        }
+
+        public Utf8ViewSeries TakeView(ReadOnlySpan<int> indices)
+        {
+            ObjectDisposedException.ThrowIf(_disposed != 0, this);
+            int n = indices.Length;
+            var viewsOwner = new MemoryOwnerColumn<StringView16>(n, clear: true);
+            var dstViews = viewsOwner.Memory.Span;
+            var srcViews = _views.Memory.Span;
+            var dstMask = new ValidityMask(n);
+
+            for (int i = 0; i < n; i++)
+            {
+                int idx = indices[i];
+                if (idx == -1)
+                {
+                    dstMask.SetNull(i);
+                }
+                else if ((uint)idx >= (uint)Length)
+                {
+                    viewsOwner.Dispose();
+                    throw new ArgumentOutOfRangeException(nameof(indices), $"Index {idx} out of range for Utf8ViewSeries length {Length}.");
+                }
+                else if (_validityMask.IsNull(idx))
+                {
+                    dstMask.SetNull(i);
+                }
+                else
+                {
+                    dstViews[i] = srcViews[idx];
+                }
+            }
+
+            return new Utf8ViewSeries(Name, n, viewsOwner, _buffers, dstMask);
+        }
+
+        public void CopyTo(ISeries target, int offset)
+        {
+            ObjectDisposedException.ThrowIf(_disposed != 0, this);
+            if (target is not Utf8StringSeries dst)
+                throw new NotSupportedException($"CopyTo from Utf8ViewSeries to {target.GetType().Name} is not supported.");
+
+            var dstOffsets = dst.Offsets.Span;
+            var dstData = dst.DataBytes.Span;
+            int cursor = dstOffsets[offset];
+            for (int i = 0; i < Length; i++)
+            {
+                dstOffsets[offset + i] = cursor;
+                if (_validityMask.IsNull(i))
+                {
+                    dst.ValidityMask.SetNull(offset + i);
+                }
+                else
+                {
+                    var span = StringView16.ResolveSpan(in _views.Memory.Span[i], _buffers);
+                    span.CopyTo(dstData.Slice(cursor));
+                    cursor += span.Length;
+                    dst.ValidityMask.SetValid(offset + i);
+                }
+            }
+            dstOffsets[offset + Length] = cursor;
+        }
+
+        public void Take(ISeries target, ReadOnlySpan<int> indices)
+        {
+            ObjectDisposedException.ThrowIf(_disposed != 0, this);
+            if (target is Utf8StringSeries dst)
+            {
+                var dstOffsets = dst.Offsets.Span;
+                var dstData = dst.DataBytes.Span;
+                int cursor = 0;
+                for (int i = 0; i < indices.Length; i++)
+                {
+                    dstOffsets[i] = cursor;
+                    int idx = indices[i];
+                    if (idx < 0 || _validityMask.IsNull(idx))
+                    {
+                        dst.ValidityMask.SetNull(i);
+                        continue;
+                    }
+                    var span = StringView16.ResolveSpan(in _views.Memory.Span[idx], _buffers);
+                    if (cursor + span.Length > dstData.Length)
+                        throw new InvalidOperationException("Target buffer too small for Take.");
+                    span.CopyTo(dstData.Slice(cursor));
+                    cursor += span.Length;
+                    dst.ValidityMask.SetValid(i);
+                }
+                dstOffsets[indices.Length] = cursor;
+                return;
+            }
+            throw new NotSupportedException($"Take from Utf8ViewSeries into {target.GetType().Name} is not supported.");
+        }
+
+        public void Take(ISeries target, int srcIdx, int targetIdx)
+        {
+            ObjectDisposedException.ThrowIf(_disposed != 0, this);
+            if ((uint)srcIdx >= (uint)Length) throw new ArgumentOutOfRangeException(nameof(srcIdx));
+            if (target is Utf8StringSeries dst)
+            {
+                var dstOffsets = dst.Offsets.Span;
+                var dstData = dst.DataBytes.Span;
+                int cursor = dstOffsets[dst.Length];
+                if (_validityMask.IsNull(srcIdx))
+                {
+                    dst.ValidityMask.SetNull(targetIdx);
+                    dstOffsets[targetIdx] = cursor;
+                    return;
+                }
+                var span = StringView16.ResolveSpan(in _views.Memory.Span[srcIdx], _buffers);
+                if (cursor + span.Length > dstData.Length)
+                    throw new InvalidOperationException("Target buffer too small for Take.");
+                dstOffsets[targetIdx] = cursor;
+                span.CopyTo(dstData.Slice(cursor));
+                cursor += span.Length;
+                dstOffsets[dst.Length] = cursor;
+                dst.ValidityMask.SetValid(targetIdx);
+                return;
+            }
+            throw new NotSupportedException($"Take from Utf8ViewSeries into {target.GetType().Name} is not supported.");
+        }
+
+        public ArrowColumn ToArrowColumn()
+        {
+            ObjectDisposedException.ThrowIf(_disposed != 0, this);
+            using var utf8 = ToUtf8StringSeries();
+            return utf8.ToArrowColumn();
+        }
+
+        public Utf8StringSeries ToUtf8StringSeries()
+        {
+            ObjectDisposedException.ThrowIf(_disposed != 0, this);
+            int totalBytes = 0;
+            var views = _views.Memory.Span;
+            for (int i = 0; i < Length; i++)
+            {
+                if (!_validityMask.IsNull(i))
+                    totalBytes = checked(totalBytes + views[i].Length);
+            }
+
+            var result = new Utf8StringSeries(Name, Length, totalBytes);
+            var dstData = result.DataBytes.Span;
+            var dstOffsets = result.Offsets.Span;
+            int cursor = 0;
+            for (int i = 0; i < Length; i++)
+            {
+                dstOffsets[i] = cursor;
+                if (_validityMask.IsNull(i))
+                {
+                    result.ValidityMask.SetNull(i);
+                }
+                else
+                {
+                    var span = StringView16.ResolveSpan(in views[i], _buffers);
+                    span.CopyTo(dstData.Slice(cursor));
+                    cursor += span.Length;
+                }
+            }
+            dstOffsets[Length] = cursor;
+            return result;
+        }
+
+        public DataFrame ValueCounts(bool sort = false, bool parallel = true) => Compute.UniqueKernels.ValueCounts(this, sort, parallel);
+        public ISeries IsFirst() => Compute.UniqueKernels.IsFirst(this);
+        public double Entropy() => Compute.AggregationKernels.Entropy(this);
+        public int ApproxNUnique() => Compute.UniqueKernels.ApproxNUnique(this);
+        public ISeries MapElements(Func<object?, object?> mapping, Type returnType) => Compute.ComputeKernels.MapElements(this, mapping, returnType);
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) == 0)
+            {
+                _views.Dispose();
+            }
+        }
+    }
+}
