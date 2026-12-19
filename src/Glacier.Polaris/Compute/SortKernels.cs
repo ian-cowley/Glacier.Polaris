@@ -50,8 +50,8 @@ namespace Glacier.Polaris.Compute
 
                     if (src != pData)
                     {
-                        System.Runtime.CompilerServices.Unsafe.CopyBlock(
-                            pData, src, (uint)(totalLen * sizeof(int)));
+                        ulong byteCount = (ulong)totalLen * sizeof(int);
+                        Buffer.MemoryCopy(src, pData, byteCount, byteCount);
                     }
                 }
             }
@@ -98,7 +98,10 @@ namespace Glacier.Polaris.Compute
                     }
 
                     if (src != pPacked)
-                        System.Runtime.CompilerServices.Unsafe.CopyBlock(pPacked, src, (uint)(n * sizeof(ulong)));
+                    {
+                        ulong byteCount = (ulong)n * sizeof(ulong);
+                        Buffer.MemoryCopy(src, pPacked, byteCount, byteCount);
+                    }
 
                     for (int i = 0; i < n; i++)
                         pIdx[i] = (int)(pPacked[i] & 0xFFFFFFFF);
@@ -152,7 +155,10 @@ namespace Glacier.Polaris.Compute
                     }
 
                     if (src != pPacked)
-                        System.Runtime.CompilerServices.Unsafe.CopyBlock(pPacked, src, (uint)(n * sizeof(ulong)));
+                    {
+                        ulong byteCount = (ulong)n * sizeof(ulong);
+                        Buffer.MemoryCopy(src, pPacked, byteCount, byteCount);
+                    }
 
                     for (int i = 0; i < n; i++)
                         pIdx[i] = (int)(pPacked[i] & 0xFFFFFFFF);
@@ -205,6 +211,7 @@ namespace Glacier.Polaris.Compute
             int* counts = stackalloc int[BucketCount];
             for (int j = 0; j < BucketCount; j++) counts[j] = 0;
 
+            uint signFlip = shift == 24 ? 0x80u : 0u;
             int numThreads = ComputeThreadCount(length);
 
             if (numThreads <= 1)
@@ -212,7 +219,7 @@ namespace Glacier.Polaris.Compute
                 if (dataIndirect == null)
                 {
                     for (int j = 0; j < length; j++)
-                        counts[(src[j] >> shift) & 0xFF]++;
+                        counts[((uint)(src[j] >> shift) & 0xFFu) ^ signFlip]++;
 
                     int offset = 0;
                     for (int j = 0; j < BucketCount; j++)
@@ -225,13 +232,13 @@ namespace Glacier.Polaris.Compute
                     for (int j = 0; j < length; j++)
                     {
                         int val = src[j];
-                        dst[counts[(val >> shift) & 0xFF]++] = val;
+                        dst[counts[((uint)(val >> shift) & 0xFFu) ^ signFlip]++] = val;
                     }
                 }
                 else
                 {
                     for (int j = 0; j < length; j++)
-                        counts[(dataIndirect[src[j]] >> shift) & 0xFF]++;
+                        counts[((uint)(dataIndirect[src[j]] >> shift) & 0xFFu) ^ signFlip]++;
 
                     int offset = 0;
                     for (int j = 0; j < BucketCount; j++)
@@ -244,7 +251,7 @@ namespace Glacier.Polaris.Compute
                     for (int j = 0; j < length; j++)
                     {
                         int idx = src[j];
-                        dst[counts[(dataIndirect[idx] >> shift) & 0xFF]++] = idx;
+                        dst[counts[((uint)(dataIndirect[idx] >> shift) & 0xFFu) ^ signFlip]++] = idx;
                     }
                 }
                 return;
@@ -265,7 +272,7 @@ namespace Glacier.Polaris.Compute
                     int end = Math.Min(start + chunkSize, len);
                     var local = localCounts[t];
                     for (int j = start; j < end; j++)
-                        local[(src[j] >> shift) & 0xFF]++;
+                        local[((uint)(src[j] >> shift) & 0xFFu) ^ signFlip]++;
                 });
             }
             else
@@ -278,7 +285,7 @@ namespace Glacier.Polaris.Compute
                     int end = Math.Min(start + chunkSize, len);
                     var local = localCounts[t];
                     for (int j = start; j < end; j++)
-                        local[(pData[src[j]] >> shift) & 0xFF]++;
+                        local[((uint)(pData[src[j]] >> shift) & 0xFFu) ^ signFlip]++;
                 });
             }
 
@@ -322,7 +329,7 @@ namespace Glacier.Polaris.Compute
                     for (int j = start; j < end; j++)
                     {
                         int val = src[j];
-                        dst[offsets[(val >> shift) & 0xFF]++] = val;
+                        dst[offsets[((uint)(val >> shift) & 0xFFu) ^ signFlip]++] = val;
                     }
                 });
             }
@@ -338,7 +345,7 @@ namespace Glacier.Polaris.Compute
                     for (int j = start; j < end; j++)
                     {
                         int idx = src[j];
-                        dst[offsets[(pData[idx] >> shift) & 0xFF]++] = idx;
+                        dst[offsets[((uint)(pData[idx] >> shift) & 0xFFu) ^ signFlip]++] = idx;
                     }
                 });
             }

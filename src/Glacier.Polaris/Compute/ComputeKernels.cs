@@ -160,21 +160,45 @@ namespace Glacier.Polaris.Compute
         /// </summary>
         public static void BranchlessMask(ReadOnlySpan<int> data, ReadOnlySpan<int> mask, Span<int> result)
         {
+            if (mask.Length < data.Length)
+                throw new ArgumentException("Mask span must be at least as long as data span.", nameof(mask));
+            if (result.Length < data.Length)
+                throw new ArgumentException("Result span must be at least as long as data span.", nameof(result));
+
             int i = 0;
-            if (Vector256.IsHardwareAccelerated && data.Length >= Vector256<int>.Count && mask.Length >= Vector256<int>.Count && result.Length >= Vector256<int>.Count)
+            if (Vector512.IsHardwareAccelerated && data.Length >= Vector512<int>.Count)
+            {
+                int step = Vector512<int>.Count;
+                for (; i <= data.Length - step; i += step)
+                {
+                    var vData = Vector512.LoadUnsafe(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(data.Slice(i)));
+                    var vMask = Vector512.LoadUnsafe(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(mask.Slice(i)));
+                    var condition = Vector512.Equals(vMask, Vector512<int>.One);
+                    var vResult = Vector512.ConditionalSelect(condition, vData, Vector512<int>.Zero);
+                    vResult.StoreUnsafe(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(result.Slice(i)));
+                }
+            }
+            if (Vector256.IsHardwareAccelerated && (data.Length - i) >= Vector256<int>.Count)
             {
                 int step = Vector256<int>.Count;
                 for (; i <= data.Length - step; i += step)
                 {
                     var vData = Vector256.LoadUnsafe(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(data.Slice(i)));
                     var vMask = Vector256.LoadUnsafe(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(mask.Slice(i)));
-
-                    // Creates a condition where vMask == 1
                     var condition = Vector256.Equals(vMask, Vector256<int>.One);
-
-                    // Branchless conditional select: if condition true, take vData, else zero
                     var vResult = Vector256.ConditionalSelect(condition, vData, Vector256<int>.Zero);
-
+                    vResult.StoreUnsafe(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(result.Slice(i)));
+                }
+            }
+            if (Vector128.IsHardwareAccelerated && (data.Length - i) >= Vector128<int>.Count)
+            {
+                int step = Vector128<int>.Count;
+                for (; i <= data.Length - step; i += step)
+                {
+                    var vData = Vector128.LoadUnsafe(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(data.Slice(i)));
+                    var vMask = Vector128.LoadUnsafe(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(mask.Slice(i)));
+                    var condition = Vector128.Equals(vMask, Vector128<int>.One);
+                    var vResult = Vector128.ConditionalSelect(condition, vData, Vector128<int>.Zero);
                     vResult.StoreUnsafe(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(result.Slice(i)));
                 }
             }
@@ -225,6 +249,12 @@ namespace Glacier.Polaris.Compute
             if (indices.Length == 0) return;
 
             int length = indices.Length;
+            int srcLength = source.Length;
+            for (int i = 0; i < length; i++)
+            {
+                if ((uint)indices[i] >= (uint)srcLength)
+                    throw new IndexOutOfRangeException($"Take index {indices[i]} is out of bounds for source length {srcLength}.");
+            }
             
             // Parallelize if large enough (e.g., > 256k rows)
             if (length > 256_000)
@@ -301,6 +331,7 @@ namespace Glacier.Polaris.Compute
             if (mask.Length < indices.Length)
                 throw new ArgumentException("Validity mask is too short for the number of indices.", nameof(mask));
             int length = indices.Length;
+            int srcLength = source.Length;
 
             fixed (T* pSource = source)
             fixed (int* pIndices = indices)
@@ -318,9 +349,14 @@ namespace Glacier.Polaris.Compute
                         dst[i] = default(T);
                         mask.SetNull(i);
                     }
+                    else if ((uint)index >= (uint)srcLength)
+                    {
+                        throw new IndexOutOfRangeException($"TakeWithNulls index {index} is out of bounds for source length {srcLength}.");
+                    }
                     else
                     {
                         dst[i] = src[index];
+                        mask.SetValid(i);
                     }
                 }
             }

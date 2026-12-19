@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Threading;
 using System.Threading.Tasks;
 using Glacier.Polaris.Data;
 
@@ -10,12 +11,16 @@ namespace Glacier.Polaris.Compute
 {
     /// <summary>
     /// Out-of-core K-Way External Merge Sort engine.
-    /// Manages memory budgets, spills sorted runs to temporary binary files,
-    /// and performs K-Way tournament merges to stream sorted batches without OOM.
+    /// Manages memory budgets, spills sorted runs to temporary chunked binary files
+    /// protected by CRC32 checksums, and performs streaming K-Way tournament merges
+    /// to emit sorted batches without loading full spill runs back into RAM.
     /// </summary>
     public static class ExternalMergeSort
     {
         public static long DefaultSpillBudget { get; set; } = 256L * 1024 * 1024;
+        private const int SpillChunkRowLimit = 16_384;
+        private const int MaxSpillColumns = 65_536;
+        private const int MaxSpillChunkPayloadBytes = 256 * 1024 * 1024;
 
         public static async IAsyncEnumerable<DataFrame> SortAsync(
             IAsyncEnumerable<DataFrame> source,
@@ -24,6 +29,9 @@ namespace Glacier.Polaris.Compute
             long? budgetBytes = null,
             int outputBatchSize = 65536)
         {
+            if (outputBatchSize <= 0)
+                throw new ArgumentOutOfRangeException(nameof(outputBatchSize), "Output batch size must be positive.");
+
             long effectiveBudget = budgetBytes ?? DefaultSpillBudget;
             var currentChunks = new List<DataFrame>();
             long currentBytes = 0;
@@ -33,20 +41,18 @@ namespace Glacier.Polaris.Compute
             {
                 await foreach (var chunk in source.ConfigureAwait(false))
                 {
-                    if (chunk.RowCount == 0) continue;
+                    if (chunk.RowCount == 0)
+                    {
+                        chunk.Dispose();
+                        continue;
+                    }
 
                     currentChunks.Add(chunk);
                     currentBytes += chunk.EstimatedSize();
 
                     if (currentBytes >= effectiveBudget)
                     {
-                        var runDf = currentChunks.Count == 1 ? currentChunks[0] : DataFrame.Concat(currentChunks);
-                        var sortedRun = SortSingleRun(runDf, columnNames, descending);
-                        string spillPath = Path.Combine(Path.GetTempPath(), $"polaris_sort_run_{Guid.NewGuid():N}.tmp");
-                        SpillRunWriter.WriteRun(sortedRun, spillPath);
-                        spillFiles.Add(spillPath);
-
-                        currentChunks.Clear();
+                        SpillCurrentChunks(currentChunks, columnNames, descending, spillFiles);
                         currentBytes = 0;
                     }
                 }
@@ -55,20 +61,25 @@ namespace Glacier.Polaris.Compute
                 {
                     if (currentChunks.Count == 0) yield break;
 
-                    var fullDf = currentChunks.Count == 1 ? currentChunks[0] : DataFrame.Concat(currentChunks);
-                    var sorted = SortSingleRun(fullDf, columnNames, descending);
+                    DataFrame fullDf = currentChunks.Count == 1 ? currentChunks[0] : DataFrame.Concat(currentChunks);
+                    DataFrame sorted;
+                    try
+                    {
+                        sorted = SortSingleRun(fullDf, columnNames, descending);
+                    }
+                    finally
+                    {
+                        if (currentChunks.Count > 1) fullDf.Dispose();
+                        foreach (var c in currentChunks) c.Dispose();
+                        currentChunks.Clear();
+                    }
                     yield return sorted;
                     yield break;
                 }
 
                 if (currentChunks.Count > 0)
                 {
-                    var runDf = currentChunks.Count == 1 ? currentChunks[0] : DataFrame.Concat(currentChunks);
-                    var sortedRun = SortSingleRun(runDf, columnNames, descending);
-                    string spillPath = Path.Combine(Path.GetTempPath(), $"polaris_sort_run_{Guid.NewGuid():N}.tmp");
-                    SpillRunWriter.WriteRun(sortedRun, spillPath);
-                    spillFiles.Add(spillPath);
-                    currentChunks.Clear();
+                    SpillCurrentChunks(currentChunks, columnNames, descending, spillFiles);
                 }
 
                 await foreach (var outDf in MergeSpillFilesAsync(spillFiles, columnNames, descending, outputBatchSize).ConfigureAwait(false))
@@ -78,6 +89,12 @@ namespace Glacier.Polaris.Compute
             }
             finally
             {
+                foreach (var c in currentChunks)
+                {
+                    c.Dispose();
+                }
+                currentChunks.Clear();
+
                 foreach (var path in spillFiles)
                 {
                     if (File.Exists(path))
@@ -95,19 +112,57 @@ namespace Glacier.Polaris.Compute
             }
         }
 
+        private static void SpillCurrentChunks(
+            List<DataFrame> currentChunks,
+            string[] columnNames,
+            bool[] descending,
+            List<string> spillFiles)
+        {
+            DataFrame runDf = currentChunks.Count == 1 ? currentChunks[0] : DataFrame.Concat(currentChunks);
+            DataFrame? sortedRun = null;
+            try
+            {
+                sortedRun = SortSingleRun(runDf, columnNames, descending);
+                string spillPath = Path.Combine(Path.GetTempPath(), $"polaris_sort_run_{Guid.NewGuid():N}.tmp");
+                SpillRunWriter.WriteRun(sortedRun, spillPath);
+                spillFiles.Add(spillPath);
+            }
+            finally
+            {
+                sortedRun?.Dispose();
+                if (currentChunks.Count > 1) runDf.Dispose();
+                foreach (var c in currentChunks) c.Dispose();
+                currentChunks.Clear();
+            }
+        }
+
         private static DataFrame SortSingleRun(DataFrame df, string[] columnNames, bool[] descending)
         {
             var indices = SortKernels.MultiColumnSort(df, columnNames, descending);
             var sortedCols = new List<ISeries>(df.Columns.Count);
-
-            foreach (var col in df.Columns)
+            try
             {
-                var newCol = UniqueKernels.CreateSeriesForTake(col, indices);
-                col.Take(newCol, indices);
-                sortedCols.Add(newCol);
+                foreach (var col in df.Columns)
+                {
+                    var newCol = UniqueKernels.CreateSeriesForTake(col, indices);
+                    try
+                    {
+                        col.Take(newCol, indices);
+                        sortedCols.Add(newCol);
+                    }
+                    catch
+                    {
+                        newCol.Dispose();
+                        throw;
+                    }
+                }
+                return new DataFrame(sortedCols);
             }
-
-            return new DataFrame(sortedCols);
+            catch
+            {
+                foreach (var c in sortedCols) c.Dispose();
+                throw;
+            }
         }
 
         private static async IAsyncEnumerable<DataFrame> MergeSpillFilesAsync(
@@ -117,52 +172,68 @@ namespace Glacier.Polaris.Compute
             int batchSize)
         {
             var readers = new List<SpillRunReader>(spillFiles.Count);
-            foreach (var file in spillFiles)
-            {
-                readers.Add(new SpillRunReader(file));
-            }
-
             try
             {
-                var comparer = new CursorComparer(readers, columnNames, descending);
-                var queue = new PriorityQueue<RunCursor, RunCursor>(comparer);
+                foreach (var file in spillFiles)
+                {
+                    readers.Add(new SpillRunReader(file));
+                }
 
+                var comparer = new HeadCursorComparer(readers, columnNames, descending);
+                var queue = new PriorityQueue<int, int>(readers.Count, comparer);
+
+                List<ISeries>? templateCols = null;
                 for (int i = 0; i < readers.Count; i++)
                 {
-                    if (readers[i].RowCount > 0)
+                    if (readers[i].HasCurrent)
                     {
-                        var cursor = new RunCursor(i, 0);
-                        queue.Enqueue(cursor, cursor);
+                        if (templateCols == null)
+                        {
+                            templateCols = new List<ISeries>(readers[i].CurrentColumns.Count);
+                            foreach (var c in readers[i].CurrentColumns)
+                                templateCols.Add(UniqueKernels.CloneWithName(c, c.Name, 0));
+                        }
+                        queue.Enqueue(i, i);
                     }
                 }
 
-                if (queue.Count == 0) yield break;
-
-                var templateCols = readers[0].Columns;
-                var selectedRows = new List<RunCursor>(batchSize);
-
-                while (queue.Count > 0)
+                if (queue.Count == 0 || templateCols == null)
                 {
-                    var minCursor = queue.Dequeue();
-                    selectedRows.Add(minCursor);
-
-                    int nextRow = minCursor.RowIndex + 1;
-                    if (nextRow < readers[minCursor.RunIndex].RowCount)
-                    {
-                        var nextCursor = new RunCursor(minCursor.RunIndex, nextRow);
-                        queue.Enqueue(nextCursor, nextCursor);
-                    }
-
-                    if (selectedRows.Count >= batchSize)
-                    {
-                        yield return MaterializeBatch(readers, selectedRows, templateCols);
-                        selectedRows.Clear();
-                    }
+                    if (templateCols != null)
+                        foreach (var c in templateCols) c.Dispose();
+                    yield break;
                 }
 
-                if (selectedRows.Count > 0)
+                StreamingBatchBuilder? batchBuilder = null;
+                try
                 {
-                    yield return MaterializeBatch(readers, selectedRows, templateCols);
+                    batchBuilder = new StreamingBatchBuilder(templateCols, batchSize);
+                    while (queue.Count > 0)
+                    {
+                        int runIdx = queue.Dequeue();
+                        var reader = readers[runIdx];
+                        batchBuilder.AppendRow(reader.CurrentColumns, reader.CurrentLocalRow);
+
+                        if (reader.MoveNext())
+                        {
+                            queue.Enqueue(runIdx, runIdx);
+                        }
+
+                        if (batchBuilder.RowCount >= batchSize)
+                        {
+                            yield return batchBuilder.Flush();
+                        }
+                    }
+
+                    if (batchBuilder.RowCount > 0)
+                    {
+                        yield return batchBuilder.Flush();
+                    }
+                }
+                finally
+                {
+                    batchBuilder?.Dispose();
+                    foreach (var c in templateCols) c.Dispose();
                 }
             }
             finally
@@ -173,75 +244,196 @@ namespace Glacier.Polaris.Compute
             await Task.CompletedTask;
         }
 
-        private static DataFrame MaterializeBatch(
-            List<SpillRunReader> readers,
-            List<RunCursor> selectedRows,
-            List<ISeries> templateCols)
+        private sealed class StreamingBatchBuilder : IDisposable
         {
-            int totalRows = selectedRows.Count;
-            var resultCols = new List<ISeries>(templateCols.Count);
+            private readonly List<ISeries> _templateCols;
+            private readonly int _capacity;
+            private ISeries?[] _fixedBuffers;
+            private VarLenColumnBuilder?[] _varLenBuffers;
+            public int RowCount { get; private set; }
 
-            for (int c = 0; c < templateCols.Count; c++)
+            public StreamingBatchBuilder(List<ISeries> templateCols, int capacity)
             {
-                var templateCol = templateCols[c];
-                var name = templateCol.Name;
+                _templateCols = templateCols;
+                _capacity = capacity;
+                _fixedBuffers = new ISeries?[templateCols.Count];
+                _varLenBuffers = new VarLenColumnBuilder?[templateCols.Count];
+                AllocateBuffers();
+            }
 
-                if (templateCol is Utf8StringSeries)
+            private void AllocateBuffers()
+            {
+                for (int c = 0; c < _templateCols.Count; c++)
                 {
-                    int totalBytes = 0;
-                    for (int i = 0; i < totalRows; i++)
+                    var tmpl = _templateCols[c];
+                    if (tmpl is Utf8StringSeries)
                     {
-                        var cursor = selectedRows[i];
-                        var srcCol = (Utf8StringSeries)readers[cursor.RunIndex].Columns[c];
-                        if (!srcCol.ValidityMask.IsNull(cursor.RowIndex))
-                            totalBytes += srcCol.GetStringSpan(cursor.RowIndex).Length;
+                        _varLenBuffers[c] = new VarLenColumnBuilder(tmpl.Name, isUtf8: true, _capacity);
                     }
+                    else if (tmpl is BinarySeries)
+                    {
+                        _varLenBuffers[c] = new VarLenColumnBuilder(tmpl.Name, isUtf8: false, _capacity);
+                    }
+                    else
+                    {
+                        _fixedBuffers[c] = UniqueKernels.CloneWithName(tmpl, tmpl.Name, _capacity);
+                    }
+                }
+                RowCount = 0;
+            }
 
-                    var newCol = new Utf8StringSeries(name, totalRows, totalBytes);
-                    for (int i = 0; i < totalRows; i++)
+            public void AppendRow(List<ISeries> srcCols, int srcRow)
+            {
+                int dstRow = RowCount;
+                for (int c = 0; c < _templateCols.Count; c++)
+                {
+                    var srcCol = srcCols[c];
+                    var varLen = _varLenBuffers[c];
+                    if (varLen != null)
                     {
-                        var cursor = selectedRows[i];
-                        var srcCol = (Utf8StringSeries)readers[cursor.RunIndex].Columns[c];
-                        srcCol.Take(newCol, cursor.RowIndex, i);
+                        if (srcCol.ValidityMask.IsNull(srcRow))
+                        {
+                            varLen.AppendNull();
+                        }
+                        else if (srcCol is Utf8StringSeries u8)
+                        {
+                            varLen.Append(u8.GetStringSpan(srcRow));
+                        }
+                        else if (srcCol is BinarySeries bin)
+                        {
+                            varLen.Append(bin.GetSpan(srcRow));
+                        }
                     }
-                    resultCols.Add(newCol);
+                    else
+                    {
+                        srcCol.Take(_fixedBuffers[c]!, srcRow, dstRow);
+                    }
+                }
+                RowCount++;
+            }
+
+            public DataFrame Flush()
+            {
+                int count = RowCount;
+                var cols = new List<ISeries>(_templateCols.Count);
+                try
+                {
+                    for (int c = 0; c < _templateCols.Count; c++)
+                    {
+                        var varLen = _varLenBuffers[c];
+                        if (varLen != null)
+                        {
+                            cols.Add(varLen.Build());
+                        }
+                        else
+                        {
+                            var buf = _fixedBuffers[c]!;
+                            if (count == _capacity)
+                            {
+                                cols.Add(buf);
+                                _fixedBuffers[c] = null;
+                            }
+                            else
+                            {
+                                var trimmed = UniqueKernels.CloneWithName(buf, buf.Name, count);
+                                int[] idx = new int[count];
+                                for (int i = 0; i < count; i++) idx[i] = i;
+                                buf.Take(trimmed, idx);
+                                buf.Dispose();
+                                _fixedBuffers[c] = null;
+                                cols.Add(trimmed);
+                            }
+                        }
+                    }
+                    var df = new DataFrame(cols);
+                    AllocateBuffers();
+                    return df;
+                }
+                catch
+                {
+                    foreach (var c in cols) c.Dispose();
+                    throw;
+                }
+            }
+
+                public void Dispose()
+                {
+                    for (int c = 0; c < _fixedBuffers.Length; c++)
+                    {
+                        _fixedBuffers[c]?.Dispose();
+                        _fixedBuffers[c] = null;
+                    }
+                }
+        }
+
+        private sealed class VarLenColumnBuilder
+        {
+            private readonly string _name;
+            private readonly bool _isUtf8;
+            private readonly List<byte> _data = new();
+            private readonly List<int> _offsets;
+            private readonly List<bool> _nulls;
+
+            public VarLenColumnBuilder(string name, bool isUtf8, int capacity)
+            {
+                _name = name;
+                _isUtf8 = isUtf8;
+                _offsets = new List<int>(capacity + 1) { 0 };
+                _nulls = new List<bool>(capacity);
+            }
+
+            public void AppendNull()
+            {
+                _nulls.Add(true);
+                _offsets.Add(_data.Count);
+            }
+
+            public void Append(ReadOnlySpan<byte> bytes)
+            {
+                _nulls.Add(false);
+                if (!bytes.IsEmpty)
+                {
+                    foreach (byte b in bytes) _data.Add(b);
+                }
+                _offsets.Add(_data.Count);
+            }
+
+            public ISeries Build()
+            {
+                int rowCount = _nulls.Count;
+                int totalBytes = _data.Count;
+                var dataSpan = CollectionsMarshal.AsSpan(_data);
+                var offsetSpan = CollectionsMarshal.AsSpan(_offsets);
+
+                if (_isUtf8)
+                {
+                    var u8 = new Utf8StringSeries(_name, rowCount, totalBytes);
+                    if (totalBytes > 0) dataSpan.CopyTo(u8.DataBytes.Span);
+                    offsetSpan.CopyTo(u8.Offsets.Span);
+                    for (int i = 0; i < rowCount; i++)
+                        if (_nulls[i]) u8.ValidityMask.SetNull(i);
+                    return u8;
                 }
                 else
                 {
-                    var newCol = UniqueKernels.CloneWithName(templateCol, name, totalRows);
-                    for (int i = 0; i < totalRows; i++)
-                    {
-                        var cursor = selectedRows[i];
-                        var srcCol = readers[cursor.RunIndex].Columns[c];
-                        srcCol.Take(newCol, cursor.RowIndex, i);
-                    }
-                    resultCols.Add(newCol);
+                    var bin = new BinarySeries(_name, rowCount, totalBytes);
+                    if (totalBytes > 0) dataSpan.CopyTo(bin.DataBytes.Span);
+                    offsetSpan.CopyTo(bin.Offsets.Span);
+                    for (int i = 0; i < rowCount; i++)
+                        if (_nulls[i]) bin.ValidityMask.SetNull(i);
+                    return bin;
                 }
             }
-
-            return new DataFrame(resultCols);
         }
 
-        private readonly struct RunCursor
-        {
-            public readonly int RunIndex;
-            public readonly int RowIndex;
-
-            public RunCursor(int runIndex, int rowIndex)
-            {
-                RunIndex = runIndex;
-                RowIndex = rowIndex;
-            }
-        }
-
-        private sealed class CursorComparer : IComparer<RunCursor>
+        private sealed class HeadCursorComparer : IComparer<int>
         {
             private readonly List<SpillRunReader> _readers;
             private readonly string[] _sortCols;
             private readonly bool[] _descending;
             private readonly int[][] _colIndices;
 
-            public CursorComparer(List<SpillRunReader> readers, string[] sortCols, bool[] descending)
+            public HeadCursorComparer(List<SpillRunReader> readers, string[] sortCols, bool[] descending)
             {
                 _readers = readers;
                 _sortCols = sortCols;
@@ -251,39 +443,46 @@ namespace Glacier.Polaris.Compute
                 for (int r = 0; r < readers.Count; r++)
                 {
                     _colIndices[r] = new int[sortCols.Length];
+                    if (!readers[r].HasCurrent) continue;
+                    var cols = readers[r].CurrentColumns;
                     for (int s = 0; s < sortCols.Length; s++)
                     {
-                        _colIndices[r][s] = readers[r].Columns.FindIndex(c => c.Name.Equals(sortCols[s], StringComparison.OrdinalIgnoreCase));
+                        _colIndices[r][s] = cols.FindIndex(c => c.Name.Equals(sortCols[s], StringComparison.OrdinalIgnoreCase));
                     }
                 }
             }
 
-            public int Compare(RunCursor x, RunCursor y)
+            public int Compare(int runX, int runY)
             {
+                var rX = _readers[runX];
+                var rY = _readers[runY];
+                int rowX = rX.CurrentLocalRow;
+                int rowY = rY.CurrentLocalRow;
+
                 for (int s = 0; s < _sortCols.Length; s++)
                 {
-                    int colIdxX = _colIndices[x.RunIndex][s];
-                    int colIdxY = _colIndices[y.RunIndex][s];
+                    int colIdxX = _colIndices[runX][s];
+                    int colIdxY = _colIndices[runY][s];
                     if (colIdxX < 0 || colIdxY < 0) continue;
 
-                    var colX = _readers[x.RunIndex].Columns[colIdxX];
-                    var colY = _readers[y.RunIndex].Columns[colIdxY];
+                    var colX = rX.CurrentColumns[colIdxX];
+                    var colY = rY.CurrentColumns[colIdxY];
 
-                    bool nullX = colX.ValidityMask.IsNull(x.RowIndex);
-                    bool nullY = colY.ValidityMask.IsNull(y.RowIndex);
+                    bool nullX = colX.ValidityMask.IsNull(rowX);
+                    bool nullY = colY.ValidityMask.IsNull(rowY);
                     if (nullX && nullY) continue;
                     if (nullX) return 1;
                     if (nullY) return -1;
 
-                    int cmp = CompareNonNullValues(colX, x.RowIndex, colY, y.RowIndex);
+                    int cmp = CompareNonNullValues(colX, rowX, colY, rowY);
                     if (cmp != 0)
                     {
                         return _descending[s] ? -cmp : cmp;
                     }
                 }
 
-                int runCmp = x.RunIndex.CompareTo(y.RunIndex);
-                return runCmp != 0 ? runCmp : x.RowIndex.CompareTo(y.RowIndex);
+                int runCmp = runX.CompareTo(runY);
+                return runCmp != 0 ? runCmp : rX.GlobalRowIndex.CompareTo(rY.GlobalRowIndex);
             }
 
             private static int CompareNonNullValues(ISeries colX, int rowX, ISeries colY, int rowY)
@@ -311,22 +510,125 @@ namespace Glacier.Polaris.Compute
 
         private sealed class SpillRunReader : IDisposable
         {
-            public List<ISeries> Columns { get; }
-            public int RowCount { get; }
+            private readonly FileStream _fs;
+            private readonly BinaryReader _reader;
+            private readonly int _totalRows;
+            private readonly int _colCount;
+            private readonly int _chunkCount;
+            private int _chunksRead;
+            private int _globalRowsConsumed;
+            private int _chunkRowCount;
+            private int _localRow;
+            private List<ISeries> _currentCols = new();
+
+            public bool HasCurrent => _currentCols.Count > 0 && _localRow < _chunkRowCount;
+            public List<ISeries> CurrentColumns => _currentCols;
+            public int CurrentLocalRow => _localRow;
+            public int GlobalRowIndex => _globalRowsConsumed + _localRow;
+            public int TotalRowCount => _totalRows;
 
             public SpillRunReader(string filePath)
             {
-                var df = SpillRunWriter.ReadRun(filePath);
-                Columns = df.Columns.ToList();
-                RowCount = df.RowCount;
+                _fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read, 65536);
+                _reader = new BinaryReader(_fs);
+                try
+                {
+                    if (_fs.Length < 16)
+                        throw new InvalidDataException("Spill run file is truncated (header < 16 bytes).");
+
+                    uint magic = _reader.ReadUInt32();
+                    if (magic != SpillRunWriter.Magic)
+                        throw new InvalidDataException($"Invalid Polaris spill run magic header: 0x{magic:X8}.");
+
+                    _totalRows = _reader.ReadInt32();
+                    _colCount = _reader.ReadInt32();
+                    _chunkCount = _reader.ReadInt32();
+
+                    if (_totalRows < 0)
+                        throw new InvalidDataException("Invalid spill run totalRowCount.");
+                    if (_colCount < 0 || _colCount > MaxSpillColumns)
+                        throw new InvalidDataException($"Invalid spill run colCount: {_colCount}.");
+                    if (_chunkCount < 0)
+                        throw new InvalidDataException("Invalid spill run chunkCount.");
+
+                    LoadNextChunk();
+                }
+                catch
+                {
+                    DisposeCurrentColumns();
+                    _reader.Dispose();
+                    _fs.Dispose();
+                    throw;
+                }
+            }
+
+            public bool MoveNext()
+            {
+                if (!HasCurrent) return false;
+                _localRow++;
+                if (_localRow < _chunkRowCount) return true;
+
+                _globalRowsConsumed += _chunkRowCount;
+                return LoadNextChunk();
+            }
+
+            private bool LoadNextChunk()
+            {
+                DisposeCurrentColumns();
+                _chunkRowCount = 0;
+                _localRow = 0;
+
+                if (_chunksRead >= _chunkCount)
+                {
+                    if (_globalRowsConsumed != _totalRows)
+                        throw new InvalidDataException($"Spill run row count mismatch: header declared {_totalRows}, read {_globalRowsConsumed}.");
+                    return false;
+                }
+
+                long remaining = _fs.Length - _fs.Position;
+                if (remaining < 12)
+                    throw new InvalidDataException("Spill run chunk header truncated.");
+
+                int chunkRows = _reader.ReadInt32();
+                int payloadLen = _reader.ReadInt32();
+                uint expectedCrc = _reader.ReadUInt32();
+
+                if (chunkRows <= 0 || chunkRows > SpillChunkRowLimit)
+                    throw new InvalidDataException($"Invalid spill chunk row count: {chunkRows}.");
+                if ((long)_globalRowsConsumed + chunkRows > _totalRows)
+                    throw new InvalidDataException("Spill chunk exceeds header totalRowCount.");
+
+                remaining = _fs.Length - _fs.Position;
+                if (payloadLen < 0 || payloadLen > MaxSpillChunkPayloadBytes || payloadLen > remaining)
+                    throw new InvalidDataException($"Invalid spill chunk payload length: {payloadLen} (remaining: {remaining}).");
+
+                byte[] payload = new byte[payloadLen];
+                _fs.ReadExactly(payload);
+
+                uint actualCrc = Crc32.Compute(payload);
+                if (actualCrc != expectedCrc)
+                    throw new InvalidDataException($"Spill chunk CRC32 mismatch (expected 0x{expectedCrc:X8}, got 0x{actualCrc:X8}).");
+
+                _currentCols = SpillRunWriter.DecodeChunk(payload, chunkRows, _colCount);
+                _chunkRowCount = chunkRows;
+                _chunksRead++;
+                return true;
+            }
+
+            private void DisposeCurrentColumns()
+            {
+                foreach (var c in _currentCols)
+                {
+                    c.Dispose();
+                }
+                _currentCols.Clear();
             }
 
             public void Dispose()
             {
-                foreach (var c in Columns)
-                {
-                    c.Dispose();
-                }
+                DisposeCurrentColumns();
+                _reader.Dispose();
+                _fs.Dispose();
             }
         }
 
@@ -354,9 +656,36 @@ namespace Glacier.Polaris.Compute
             FallbackUtf8 = 255
         }
 
+        private static class Crc32
+        {
+            private static readonly uint[] Table = BuildTable();
+
+            private static uint[] BuildTable()
+            {
+                var table = new uint[256];
+                const uint poly = 0xEDB88320u;
+                for (uint i = 0; i < 256; i++)
+                {
+                    uint crc = i;
+                    for (int j = 0; j < 8; j++)
+                        crc = (crc & 1) != 0 ? (crc >> 1) ^ poly : crc >> 1;
+                    table[i] = crc;
+                }
+                return table;
+            }
+
+            public static uint Compute(ReadOnlySpan<byte> data)
+            {
+                uint crc = 0xFFFFFFFFu;
+                for (int i = 0; i < data.Length; i++)
+                    crc = (crc >> 8) ^ Table[(crc ^ data[i]) & 0xFF];
+                return ~crc;
+            }
+        }
+
         private static class SpillRunWriter
         {
-            private const uint Magic = 0x53504C53; // 'SPLS' v2 tagged format
+            public const uint Magic = 0x53504C33; // 'SPL3' v3 chunked CRC32 format
 
             private static SpillColumnTag GetTag(ISeries col) => col switch
             {
@@ -384,312 +713,336 @@ namespace Glacier.Polaris.Compute
 
             public static void WriteRun(DataFrame df, string filePath)
             {
+                int totalRows = df.RowCount;
+                int colCount = df.Columns.Count;
+                int chunkCount = totalRows == 0 ? 0 : (totalRows + SpillChunkRowLimit - 1) / SpillChunkRowLimit;
+
                 using var fs = new FileStream(filePath, FileMode.Create, FileAccess.Write, FileShare.None, 65536);
                 using var writer = new BinaryWriter(fs);
 
                 writer.Write(Magic);
-                writer.Write(df.RowCount);
-                writer.Write(df.Columns.Count);
+                writer.Write(totalRows);
+                writer.Write(colCount);
+                writer.Write(chunkCount);
 
-                foreach (var col in df.Columns)
+                using var chunkStream = new MemoryStream(65536);
+                using var chunkWriter = new BinaryWriter(chunkStream);
+
+                for (int rowStart = 0; rowStart < totalRows; rowStart += SpillChunkRowLimit)
                 {
-                    var tag = GetTag(col);
-                    writer.Write(col.Name);
-                    writer.Write((byte)tag);
-                    writer.Write(col.Length);
+                    int chunkRows = Math.Min(SpillChunkRowLimit, totalRows - rowStart);
+                    chunkStream.SetLength(0);
+                    chunkStream.Position = 0;
 
-                    writer.Write(col.ValidityMask.HasNulls);
-                    if (col.ValidityMask.HasNulls)
+                    for (int c = 0; c < colCount; c++)
                     {
-                        int wordCount = col.ValidityMask.WordCount;
-                        writer.Write(wordCount);
-                        for (int w = 0; w < wordCount; w++)
-                        {
-                            writer.Write(col.ValidityMask.GetWord(w));
-                        }
+                        var col = df.Columns[c];
+                        WriteColumnSlice(chunkWriter, col, rowStart, chunkRows);
                     }
 
-                    switch (col)
+                    chunkWriter.Flush();
+                    ReadOnlySpan<byte> payload = chunkStream.GetBuffer().AsSpan(0, (int)chunkStream.Length);
+                    uint crc = Crc32.Compute(payload);
+
+                    writer.Write(chunkRows);
+                    writer.Write(payload.Length);
+                    writer.Write(crc);
+                    fs.Write(payload);
+                }
+            }
+
+            private static void WriteColumnSlice(BinaryWriter writer, ISeries col, int rowStart, int chunkRows)
+            {
+                var tag = GetTag(col);
+                writer.Write(col.Name);
+                writer.Write((byte)tag);
+                writer.Write(chunkRows);
+
+                bool anyNull = false;
+                if (col.ValidityMask.HasNulls)
+                {
+                    for (int i = 0; i < chunkRows; i++)
                     {
-                        case Utf8StringSeries u8:
+                        if (col.ValidityMask.IsNull(rowStart + i)) { anyNull = true; break; }
+                    }
+                }
+
+                writer.Write(anyNull);
+                if (anyNull)
+                {
+                    int wordCount = (chunkRows + 63) / 64;
+                    writer.Write(wordCount);
+                    for (int w = 0; w < wordCount; w++)
+                    {
+                        ulong word = ulong.MaxValue;
+                        int baseIdx = w * 64;
+                        int bits = Math.Min(64, chunkRows - baseIdx);
+                        for (int b = 0; b < bits; b++)
                         {
-                            writer.Write(u8.DataBytes.Length);
-                            writer.Write(u8.DataBytes.Span);
-                            var offsets = MemoryMarshal.AsBytes(u8.Offsets.Span);
-                            writer.Write(offsets.Length);
-                            writer.Write(offsets);
-                            break;
+                            if (col.ValidityMask.IsNull(rowStart + baseIdx + b))
+                                word &= ~(1UL << b);
                         }
-                        case BinarySeries bin:
+                        writer.Write(word);
+                    }
+                }
+
+                switch (col)
+                {
+                    case Utf8StringSeries u8:
+                    {
+                        var srcOffsets = u8.Offsets.Span;
+                        int baseByte = srcOffsets[rowStart];
+                        int endByte = srcOffsets[rowStart + chunkRows];
+                        int dataLen = endByte - baseByte;
+                        writer.Write(dataLen);
+                        if (dataLen > 0) writer.Write(u8.DataBytes.Span.Slice(baseByte, dataLen));
+                        writer.Write((chunkRows + 1) * sizeof(int));
+                        for (int i = 0; i <= chunkRows; i++)
+                            writer.Write(srcOffsets[rowStart + i] - baseByte);
+                        break;
+                    }
+                    case BinarySeries bin:
+                    {
+                        var srcOffsets = bin.Offsets.Span;
+                        int baseByte = srcOffsets[rowStart];
+                        int endByte = srcOffsets[rowStart + chunkRows];
+                        int dataLen = endByte - baseByte;
+                        writer.Write(dataLen);
+                        if (dataLen > 0) writer.Write(bin.DataBytes.Span.Slice(baseByte, dataLen));
+                        writer.Write((chunkRows + 1) * sizeof(int));
+                        for (int i = 0; i <= chunkRows; i++)
+                            writer.Write(srcOffsets[rowStart + i] - baseByte);
+                        break;
+                    }
+                    case Int32Series i32:
+                        writer.Write(MemoryMarshal.AsBytes(i32.Memory.Span.Slice(rowStart, chunkRows)));
+                        break;
+                    case Int64Series i64:
+                        writer.Write(MemoryMarshal.AsBytes(i64.Memory.Span.Slice(rowStart, chunkRows)));
+                        break;
+                    case Float64Series f64:
+                        writer.Write(MemoryMarshal.AsBytes(f64.Memory.Span.Slice(rowStart, chunkRows)));
+                        break;
+                    case Float32Series f32:
+                        writer.Write(MemoryMarshal.AsBytes(f32.Memory.Span.Slice(rowStart, chunkRows)));
+                        break;
+                    case BooleanSeries b:
+                        writer.Write(MemoryMarshal.AsBytes(b.Memory.Span.Slice(rowStart, chunkRows)));
+                        break;
+                    case Int8Series i8:
+                        writer.Write(MemoryMarshal.AsBytes(i8.Memory.Span.Slice(rowStart, chunkRows)));
+                        break;
+                    case UInt8Series ui8:
+                        writer.Write(MemoryMarshal.AsBytes(ui8.Memory.Span.Slice(rowStart, chunkRows)));
+                        break;
+                    case Int16Series i16:
+                        writer.Write(MemoryMarshal.AsBytes(i16.Memory.Span.Slice(rowStart, chunkRows)));
+                        break;
+                    case UInt16Series ui16:
+                        writer.Write(MemoryMarshal.AsBytes(ui16.Memory.Span.Slice(rowStart, chunkRows)));
+                        break;
+                    case UInt32Series ui32:
+                        writer.Write(MemoryMarshal.AsBytes(ui32.Memory.Span.Slice(rowStart, chunkRows)));
+                        break;
+                    case UInt64Series ui64:
+                        writer.Write(MemoryMarshal.AsBytes(ui64.Memory.Span.Slice(rowStart, chunkRows)));
+                        break;
+                    case DateSeries dt:
+                        writer.Write(MemoryMarshal.AsBytes(dt.Memory.Span.Slice(rowStart, chunkRows)));
+                        break;
+                    case DatetimeSeries dtm:
+                        writer.Write(MemoryMarshal.AsBytes(dtm.Memory.Span.Slice(rowStart, chunkRows)));
+                        break;
+                    case DecimalSeries dec:
+                        writer.Write(MemoryMarshal.AsBytes(dec.Memory.Span.Slice(rowStart, chunkRows)));
+                        break;
+                    case DurationSeries dur:
+                        writer.Write(MemoryMarshal.AsBytes(dur.Memory.Span.Slice(rowStart, chunkRows)));
+                        break;
+                    case TimeSeries tm:
+                        writer.Write(MemoryMarshal.AsBytes(tm.Memory.Span.Slice(rowStart, chunkRows)));
+                        break;
+                    case NullSeries:
+                        break;
+                    default:
+                    {
+                        for (int i = 0; i < chunkRows; i++)
                         {
-                            writer.Write(bin.DataBytes.Length);
-                            writer.Write(bin.DataBytes.Span);
-                            var offsets = MemoryMarshal.AsBytes(bin.Offsets.Span);
-                            writer.Write(offsets.Length);
-                            writer.Write(offsets);
-                            break;
+                            var v = col.Get(rowStart + i);
+                            writer.Write(v?.ToString() ?? string.Empty);
                         }
-                        case Int32Series i32:
-                            writer.Write(MemoryMarshal.AsBytes(i32.Memory.Span));
-                            break;
-                        case Int64Series i64:
-                            writer.Write(MemoryMarshal.AsBytes(i64.Memory.Span));
-                            break;
-                        case Float64Series f64:
-                            writer.Write(MemoryMarshal.AsBytes(f64.Memory.Span));
-                            break;
-                        case Float32Series f32:
-                            writer.Write(MemoryMarshal.AsBytes(f32.Memory.Span));
-                            break;
-                        case BooleanSeries b:
-                            writer.Write(MemoryMarshal.AsBytes(b.Memory.Span));
-                            break;
-                        case Int8Series i8:
-                            writer.Write(MemoryMarshal.AsBytes(i8.Memory.Span));
-                            break;
-                        case UInt8Series ui8:
-                            writer.Write(MemoryMarshal.AsBytes(ui8.Memory.Span));
-                            break;
-                        case Int16Series i16:
-                            writer.Write(MemoryMarshal.AsBytes(i16.Memory.Span));
-                            break;
-                        case UInt16Series ui16:
-                            writer.Write(MemoryMarshal.AsBytes(ui16.Memory.Span));
-                            break;
-                        case UInt32Series ui32:
-                            writer.Write(MemoryMarshal.AsBytes(ui32.Memory.Span));
-                            break;
-                        case UInt64Series ui64:
-                            writer.Write(MemoryMarshal.AsBytes(ui64.Memory.Span));
-                            break;
-                        case DateSeries dt:
-                            writer.Write(MemoryMarshal.AsBytes(dt.Memory.Span));
-                            break;
-                        case DatetimeSeries dtm:
-                            writer.Write(MemoryMarshal.AsBytes(dtm.Memory.Span));
-                            break;
-                        case DecimalSeries dec:
-                            writer.Write(MemoryMarshal.AsBytes(dec.Memory.Span));
-                            break;
-                        case DurationSeries dur:
-                            writer.Write(MemoryMarshal.AsBytes(dur.Memory.Span));
-                            break;
-                        case TimeSeries tm:
-                            writer.Write(MemoryMarshal.AsBytes(tm.Memory.Span));
-                            break;
-                        case NullSeries:
-                            break;
-                        default:
-                        {
-                            for (int i = 0; i < col.Length; i++)
-                            {
-                                var v = col.Get(i);
-                                writer.Write(v?.ToString() ?? string.Empty);
-                            }
-                            break;
-                        }
+                        break;
                     }
                 }
             }
 
-            public static DataFrame ReadRun(string filePath)
+            public static List<ISeries> DecodeChunk(byte[] payload, int expectedRows, int expectedCols)
             {
-                using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read, 65536);
-                using var reader = new BinaryReader(fs);
+                using var ms = new MemoryStream(payload, writable: false);
+                using var reader = new BinaryReader(ms);
 
-                uint magic = reader.ReadUInt32();
-                if (magic != Magic) throw new InvalidDataException("Invalid Polaris spill run magic header.");
-
-                _ = reader.ReadInt32(); // rowCount
-                int colCount = reader.ReadInt32();
-
-                var cols = new List<ISeries>(colCount);
-
-                for (int c = 0; c < colCount; c++)
+                var cols = new List<ISeries>(expectedCols);
+                try
                 {
-                    string name = reader.ReadString();
-                    var tag = (SpillColumnTag)reader.ReadByte();
-                    int length = reader.ReadInt32();
-
-                    bool hasNulls = reader.ReadBoolean();
-                    ulong[]? words = null;
-                    if (hasNulls)
+                    for (int c = 0; c < expectedCols; c++)
                     {
-                        int wordCount = reader.ReadInt32();
-                        words = new ulong[wordCount];
-                        for (int w = 0; w < wordCount; w++)
+                        string name = reader.ReadString();
+                        var tag = (SpillColumnTag)reader.ReadByte();
+                        int length = reader.ReadInt32();
+                        if (length != expectedRows)
+                            throw new InvalidDataException($"Spill column '{name}' length {length} != chunk row count {expectedRows}.");
+
+                        bool hasNulls = reader.ReadBoolean();
+                        ulong[]? words = null;
+                        if (hasNulls)
                         {
-                            words[w] = reader.ReadUInt64();
+                            int expectedWords = (length + 63) / 64;
+                            int wordCount = reader.ReadInt32();
+                            if (wordCount != expectedWords)
+                                throw new InvalidDataException($"Spill column '{name}' validity word count {wordCount} != {expectedWords}.");
+                            words = new ulong[wordCount];
+                            for (int w = 0; w < wordCount; w++)
+                                words[w] = reader.ReadUInt64();
                         }
+
+                        ISeries series = tag switch
+                        {
+                            SpillColumnTag.Utf8String => ReadUtf8(ms, reader, name, length),
+                            SpillColumnTag.Binary => ReadBinary(ms, reader, name, length),
+                            SpillColumnTag.Int32 => ReadFixed(ms, new Int32Series(name, length), static s => MemoryMarshal.AsBytes(s.Memory.Span)),
+                            SpillColumnTag.Int64 => ReadFixed(ms, new Int64Series(name, length), static s => MemoryMarshal.AsBytes(s.Memory.Span)),
+                            SpillColumnTag.Float64 => ReadFixed(ms, new Float64Series(name, length), static s => MemoryMarshal.AsBytes(s.Memory.Span)),
+                            SpillColumnTag.Float32 => ReadFixed(ms, new Float32Series(name, length), static s => MemoryMarshal.AsBytes(s.Memory.Span)),
+                            SpillColumnTag.Boolean => ReadFixed(ms, new BooleanSeries(name, length), static s => MemoryMarshal.AsBytes(s.Memory.Span)),
+                            SpillColumnTag.Int8 => ReadFixed(ms, new Int8Series(name, length), static s => MemoryMarshal.AsBytes(s.Memory.Span)),
+                            SpillColumnTag.UInt8 => ReadFixed(ms, new UInt8Series(name, length), static s => MemoryMarshal.AsBytes(s.Memory.Span)),
+                            SpillColumnTag.Int16 => ReadFixed(ms, new Int16Series(name, length), static s => MemoryMarshal.AsBytes(s.Memory.Span)),
+                            SpillColumnTag.UInt16 => ReadFixed(ms, new UInt16Series(name, length), static s => MemoryMarshal.AsBytes(s.Memory.Span)),
+                            SpillColumnTag.UInt32 => ReadFixed(ms, new UInt32Series(name, length), static s => MemoryMarshal.AsBytes(s.Memory.Span)),
+                            SpillColumnTag.UInt64 => ReadFixed(ms, new UInt64Series(name, length), static s => MemoryMarshal.AsBytes(s.Memory.Span)),
+                            SpillColumnTag.Date => ReadFixed(ms, new DateSeries(name, length), static s => MemoryMarshal.AsBytes(s.Memory.Span)),
+                            SpillColumnTag.Datetime => ReadFixed(ms, new DatetimeSeries(name, length), static s => MemoryMarshal.AsBytes(s.Memory.Span)),
+                            SpillColumnTag.Decimal => ReadFixed(ms, new DecimalSeries(name, length), static s => MemoryMarshal.AsBytes(s.Memory.Span)),
+                            SpillColumnTag.Duration => ReadFixed(ms, new DurationSeries(name, length), static s => MemoryMarshal.AsBytes(s.Memory.Span)),
+                            SpillColumnTag.Time => ReadFixed(ms, new TimeSeries(name, length), static s => MemoryMarshal.AsBytes(s.Memory.Span)),
+                            SpillColumnTag.Null => new NullSeries(name, length),
+                            SpillColumnTag.FallbackUtf8 => ReadFallbackUtf8(reader, name, length),
+                            _ => throw new InvalidDataException($"Unknown spill column tag: {(byte)tag}.")
+                        };
+
+                        if (hasNulls && words != null)
+                        {
+                            for (int w = 0; w < Math.Min(words.Length, series.ValidityMask.WordCount); w++)
+                            {
+                                series.ValidityMask.SetWord(w, words[w]);
+                            }
+                        }
+
+                        cols.Add(series);
                     }
 
-                    ISeries series;
-                    switch (tag)
-                    {
-                        case SpillColumnTag.Utf8String:
-                        {
-                            int dataByteLength = reader.ReadInt32();
-                            var dataBytes = reader.ReadBytes(dataByteLength);
-                            int offsetByteLength = reader.ReadInt32();
-                            var offsetBytes = reader.ReadBytes(offsetByteLength);
+                    if (ms.Position != ms.Length)
+                        throw new InvalidDataException($"Spill chunk has {ms.Length - ms.Position} unexpected trailing bytes.");
 
-                            var u8 = new Utf8StringSeries(name, length, dataByteLength);
-                            dataBytes.CopyTo(u8.DataBytes);
-                            offsetBytes.CopyTo(MemoryMarshal.AsBytes(u8.Offsets.Span));
-                            series = u8;
-                            break;
-                        }
-                        case SpillColumnTag.Binary:
-                        {
-                            int dataByteLength = reader.ReadInt32();
-                            var dataBytes = reader.ReadBytes(dataByteLength);
-                            int offsetByteLength = reader.ReadInt32();
-                            var offsetBytes = reader.ReadBytes(offsetByteLength);
-
-                            var bin = new BinarySeries(name, length, dataByteLength);
-                            dataBytes.CopyTo(bin.DataBytes);
-                            offsetBytes.CopyTo(MemoryMarshal.AsBytes(bin.Offsets.Span));
-                            series = bin;
-                            break;
-                        }
-                        case SpillColumnTag.Int32:
-                        {
-                            var s = new Int32Series(name, length);
-                            reader.BaseStream.ReadExactly(MemoryMarshal.AsBytes(s.Memory.Span));
-                            series = s;
-                            break;
-                        }
-                        case SpillColumnTag.Int64:
-                        {
-                            var s = new Int64Series(name, length);
-                            reader.BaseStream.ReadExactly(MemoryMarshal.AsBytes(s.Memory.Span));
-                            series = s;
-                            break;
-                        }
-                        case SpillColumnTag.Float64:
-                        {
-                            var s = new Float64Series(name, length);
-                            reader.BaseStream.ReadExactly(MemoryMarshal.AsBytes(s.Memory.Span));
-                            series = s;
-                            break;
-                        }
-                        case SpillColumnTag.Float32:
-                        {
-                            var s = new Float32Series(name, length);
-                            reader.BaseStream.ReadExactly(MemoryMarshal.AsBytes(s.Memory.Span));
-                            series = s;
-                            break;
-                        }
-                        case SpillColumnTag.Boolean:
-                        {
-                            var s = new BooleanSeries(name, length);
-                            reader.BaseStream.ReadExactly(MemoryMarshal.AsBytes(s.Memory.Span));
-                            series = s;
-                            break;
-                        }
-                        case SpillColumnTag.Int8:
-                        {
-                            var s = new Int8Series(name, length);
-                            reader.BaseStream.ReadExactly(MemoryMarshal.AsBytes(s.Memory.Span));
-                            series = s;
-                            break;
-                        }
-                        case SpillColumnTag.UInt8:
-                        {
-                            var s = new UInt8Series(name, length);
-                            reader.BaseStream.ReadExactly(MemoryMarshal.AsBytes(s.Memory.Span));
-                            series = s;
-                            break;
-                        }
-                        case SpillColumnTag.Int16:
-                        {
-                            var s = new Int16Series(name, length);
-                            reader.BaseStream.ReadExactly(MemoryMarshal.AsBytes(s.Memory.Span));
-                            series = s;
-                            break;
-                        }
-                        case SpillColumnTag.UInt16:
-                        {
-                            var s = new UInt16Series(name, length);
-                            reader.BaseStream.ReadExactly(MemoryMarshal.AsBytes(s.Memory.Span));
-                            series = s;
-                            break;
-                        }
-                        case SpillColumnTag.UInt32:
-                        {
-                            var s = new UInt32Series(name, length);
-                            reader.BaseStream.ReadExactly(MemoryMarshal.AsBytes(s.Memory.Span));
-                            series = s;
-                            break;
-                        }
-                        case SpillColumnTag.UInt64:
-                        {
-                            var s = new UInt64Series(name, length);
-                            reader.BaseStream.ReadExactly(MemoryMarshal.AsBytes(s.Memory.Span));
-                            series = s;
-                            break;
-                        }
-                        case SpillColumnTag.Date:
-                        {
-                            var s = new DateSeries(name, length);
-                            reader.BaseStream.ReadExactly(MemoryMarshal.AsBytes(s.Memory.Span));
-                            series = s;
-                            break;
-                        }
-                        case SpillColumnTag.Datetime:
-                        {
-                            var s = new DatetimeSeries(name, length);
-                            reader.BaseStream.ReadExactly(MemoryMarshal.AsBytes(s.Memory.Span));
-                            series = s;
-                            break;
-                        }
-                        case SpillColumnTag.Decimal:
-                        {
-                            var s = new DecimalSeries(name, length);
-                            reader.BaseStream.ReadExactly(MemoryMarshal.AsBytes(s.Memory.Span));
-                            series = s;
-                            break;
-                        }
-                        case SpillColumnTag.Duration:
-                        {
-                            var s = new DurationSeries(name, length);
-                            reader.BaseStream.ReadExactly(MemoryMarshal.AsBytes(s.Memory.Span));
-                            series = s;
-                            break;
-                        }
-                        case SpillColumnTag.Time:
-                        {
-                            var s = new TimeSeries(name, length);
-                            reader.BaseStream.ReadExactly(MemoryMarshal.AsBytes(s.Memory.Span));
-                            series = s;
-                            break;
-                        }
-                        case SpillColumnTag.Null:
-                        {
-                            series = new NullSeries(name, length);
-                            break;
-                        }
-                        default:
-                        {
-                            var strings = new string?[length];
-                            for (int i = 0; i < length; i++) strings[i] = reader.ReadString();
-                            series = Utf8StringSeries.FromStrings(name, strings);
-                            break;
-                        }
-                    }
-
-                    if (hasNulls && words != null)
-                    {
-                        for (int w = 0; w < Math.Min(words.Length, series.ValidityMask.WordCount); w++)
-                        {
-                            series.ValidityMask.SetWord(w, words[w]);
-                        }
-                    }
-
-                    cols.Add(series);
+                    return cols;
                 }
+                catch
+                {
+                    foreach (var c in cols) c.Dispose();
+                    throw;
+                }
+            }
 
-                return new DataFrame(cols);
+            private static TSeries ReadFixed<TSeries>(Stream stream, TSeries series, Func<TSeries, Span<byte>> getSpan) where TSeries : ISeries
+            {
+                try
+                {
+                    stream.ReadExactly(getSpan(series));
+                    return series;
+                }
+                catch
+                {
+                    series.Dispose();
+                    throw;
+                }
+            }
+
+            private static Utf8StringSeries ReadUtf8(MemoryStream ms, BinaryReader reader, string name, int length)
+            {
+                int dataByteLength = reader.ReadInt32();
+                long remaining = ms.Length - ms.Position;
+                if (dataByteLength < 0 || dataByteLength > remaining)
+                    throw new InvalidDataException($"Invalid UTF-8 spill dataByteLength: {dataByteLength}.");
+
+                var u8 = new Utf8StringSeries(name, length, dataByteLength);
+                try
+                {
+                    if (dataByteLength > 0)
+                        ms.ReadExactly(u8.DataBytes.Span.Slice(0, dataByteLength));
+
+                    int offsetByteLength = reader.ReadInt32();
+                    long expectedOffsetBytes = (long)(length + 1) * sizeof(int);
+                    remaining = ms.Length - ms.Position;
+                    if (offsetByteLength != expectedOffsetBytes || offsetByteLength > remaining)
+                        throw new InvalidDataException($"Invalid UTF-8 spill offsetByteLength: {offsetByteLength} (expected {expectedOffsetBytes}).");
+
+                    ms.ReadExactly(MemoryMarshal.AsBytes(u8.Offsets.Span.Slice(0, length + 1)));
+                    ValidateOffsets(u8.Offsets.Span, length, dataByteLength, name);
+                    return u8;
+                }
+                catch
+                {
+                    u8.Dispose();
+                    throw;
+                }
+            }
+
+            private static BinarySeries ReadBinary(MemoryStream ms, BinaryReader reader, string name, int length)
+            {
+                int dataByteLength = reader.ReadInt32();
+                long remaining = ms.Length - ms.Position;
+                if (dataByteLength < 0 || dataByteLength > remaining)
+                    throw new InvalidDataException($"Invalid Binary spill dataByteLength: {dataByteLength}.");
+
+                var bin = new BinarySeries(name, length, dataByteLength);
+                try
+                {
+                    if (dataByteLength > 0)
+                        ms.ReadExactly(bin.DataBytes.Span.Slice(0, dataByteLength));
+
+                    int offsetByteLength = reader.ReadInt32();
+                    long expectedOffsetBytes = (long)(length + 1) * sizeof(int);
+                    remaining = ms.Length - ms.Position;
+                    if (offsetByteLength != expectedOffsetBytes || offsetByteLength > remaining)
+                        throw new InvalidDataException($"Invalid Binary spill offsetByteLength: {offsetByteLength} (expected {expectedOffsetBytes}).");
+
+                    ms.ReadExactly(MemoryMarshal.AsBytes(bin.Offsets.Span.Slice(0, length + 1)));
+                    ValidateOffsets(bin.Offsets.Span, length, dataByteLength, name);
+                    return bin;
+                }
+                catch
+                {
+                    bin.Dispose();
+                    throw;
+                }
+            }
+
+            private static void ValidateOffsets(ReadOnlySpan<int> offsets, int length, int dataByteLength, string name)
+            {
+                if (offsets[0] != 0)
+                    throw new InvalidDataException($"Spill column '{name}' offset[0] must be 0.");
+                for (int i = 1; i <= length; i++)
+                {
+                    if (offsets[i] < offsets[i - 1] || offsets[i] > dataByteLength)
+                        throw new InvalidDataException($"Spill column '{name}' has invalid non-monotonic or out-of-range offset at index {i}.");
+                }
+            }
+
+            private static Utf8StringSeries ReadFallbackUtf8(BinaryReader reader, string name, int length)
+            {
+                var strings = new string?[length];
+                for (int i = 0; i < length; i++) strings[i] = reader.ReadString();
+                return Utf8StringSeries.FromStrings(name, strings);
             }
         }
     }

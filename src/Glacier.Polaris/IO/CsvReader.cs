@@ -25,7 +25,10 @@ namespace Glacier.Polaris.IO
             {
                 if (totalRead == buffer.Length)
                 {
-                    Array.Resize(ref buffer, buffer.Length * 2);
+                    if (buffer.Length >= CsvParser.MaxLineLengthBytes)
+                        throw new InvalidDataException($"CSV header line exceeds maximum allowed length of {CsvParser.MaxLineLengthBytes} bytes.");
+                    int nextSize = (int)Math.Min((long)buffer.Length * 2L, CsvParser.MaxLineLengthBytes);
+                    Array.Resize(ref buffer, nextSize);
                 }
 
                 int read = stream.Read(buffer, totalRead, buffer.Length - totalRead);
@@ -127,99 +130,109 @@ namespace Glacier.Polaris.IO
             Type[] allTypes = null!;
             IColumnBuilder?[] builders = null!;
 
-            while (!cancellationToken.IsCancellationRequested)
+            try
             {
-                ReadResult result = await reader.ReadAsync(cancellationToken);
-                ReadOnlySequence<byte> buffer = result.Buffer;
-
-                if (!bomChecked && buffer.Length > 0)
+                while (!cancellationToken.IsCancellationRequested)
                 {
-                    if (!TryConsumeBom(ref buffer, result.IsCompleted))
-                    {
-                        reader.AdvanceTo(buffer.Start, buffer.End);
-                        continue;
-                    }
-                    bomChecked = true;
-                }
+                    ReadResult result = await reader.ReadAsync(cancellationToken);
+                    ReadOnlySequence<byte> buffer = result.Buffer;
 
-                if (!headerParsed && buffer.Length > 0)
-                {
-                    if (CsvParser.TryReadLine(ref buffer, out ReadOnlySequence<byte> line, result.IsCompleted))
+                    if (!bomChecked && buffer.Length > 0)
                     {
-                        allHeaders = ParseHeaderFromSequence(line);
-                        headerParsed = true;
-                    }
-                }
-
-                if (headerParsed && !schemaInferred && buffer.Length > 0)
-                {
-                    // Peek the next line to infer schema
-                    var tempBuffer = buffer;
-                    if (CsvParser.TryReadLine(ref tempBuffer, out ReadOnlySequence<byte> line, result.IsCompleted))
-                    {
-                        var firstRowTokens = ParseHeaderFromSequence(line);
-
-                        allTypes = new Type[allHeaders.Count];
-                        for (int i = 0; i < allHeaders.Count; i++)
+                        if (!TryConsumeBom(ref buffer, result.IsCompleted))
                         {
-                            string token = i < firstRowTokens.Count ? firstRowTokens[i] : "";
-                            if (int.TryParse(token, out _)) allTypes[i] = typeof(int);
-                            else if (double.TryParse(token, System.Globalization.CultureInfo.InvariantCulture, out _)) allTypes[i] = typeof(double);
-                            else allTypes[i] = typeof(string);
+                            reader.AdvanceTo(buffer.Start, buffer.End);
+                            continue;
                         }
-                        schemaInferred = true;
-                        builders = CreateBuilders(allHeaders, allTypes, _columns);
+                        bomChecked = true;
                     }
-                }
 
-                if (schemaInferred && buffer.Length > 0)
-                {
-                    int rowCount = 0;
-                    while (CsvParser.TryReadLine(ref buffer, out ReadOnlySequence<byte> line, result.IsCompleted))
+                    if (!headerParsed && buffer.Length > 0)
                     {
-                        ParseRowFromSequence(line, builders);
-                        rowCount++;
-                        _totalRowsRead++;
-
-                        if (_nRows.HasValue && _totalRowsRead >= _nRows.Value)
+                        if (CsvParser.TryReadLine(ref buffer, out ReadOnlySequence<byte> line, result.IsCompleted))
                         {
-                            break;
+                            allHeaders = ParseHeaderFromSequence(line);
+                            headerParsed = true;
                         }
                     }
 
-                    if (rowCount > 0 || result.IsCompleted)
+                    if (headerParsed && !schemaInferred && buffer.Length > 0)
                     {
-                        // Build DataFrame for this chunk
-                        var activeBuilders = builders.Where(b => b != null).ToArray();
-                        var seriesList = new ISeries[activeBuilders.Length];
-                        for (int i = 0; i < activeBuilders.Length; i++)
+                        // Peek the next line to infer schema
+                        var tempBuffer = buffer;
+                        if (CsvParser.TryReadLine(ref tempBuffer, out ReadOnlySequence<byte> line, result.IsCompleted))
                         {
-                            seriesList[i] = activeBuilders[i]!.Build();
-                        }
-                        
-                        var df = new DataFrame(seriesList);
-                        if (df.Columns.Count > 0 && df.Columns[0].Length > 0)
-                        {
-                            yield return df;
-                        }
+                            var firstRowTokens = ParseHeaderFromSequence(line);
 
-                        // Reset builders for next chunk
-                        foreach (var builder in builders) builder?.Dispose();
-                        builders = CreateBuilders(allHeaders, allTypes, _columns);
+                            allTypes = new Type[allHeaders.Count];
+                            for (int i = 0; i < allHeaders.Count; i++)
+                            {
+                                string token = i < firstRowTokens.Count ? firstRowTokens[i] : "";
+                                if (int.TryParse(token, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out _)) allTypes[i] = typeof(int);
+                                else if (double.TryParse(token, System.Globalization.NumberStyles.Float | System.Globalization.NumberStyles.AllowThousands, System.Globalization.CultureInfo.InvariantCulture, out _)) allTypes[i] = typeof(double);
+                                else allTypes[i] = typeof(string);
+                            }
+                            schemaInferred = true;
+                            builders = CreateBuilders(allHeaders, allTypes, _columns);
+                        }
                     }
-                }
 
-                reader.AdvanceTo(buffer.Start, buffer.End);
+                    if (schemaInferred && buffer.Length > 0)
+                    {
+                        int rowCount = 0;
+                        while (CsvParser.TryReadLine(ref buffer, out ReadOnlySequence<byte> line, result.IsCompleted))
+                        {
+                            ParseRowFromSequence(line, builders);
+                            rowCount++;
+                            _totalRowsRead++;
 
-                if (result.IsCompleted || (_nRows.HasValue && _totalRowsRead >= _nRows.Value))
-                {
-                    break;
+                            if (_nRows.HasValue && _totalRowsRead >= _nRows.Value)
+                            {
+                                break;
+                            }
+                        }
+
+                        if (rowCount > 0 || result.IsCompleted)
+                        {
+                            // Build DataFrame for this chunk
+                            var activeBuilders = builders.Where(b => b != null).ToArray();
+                            var seriesList = new ISeries[activeBuilders.Length];
+                            for (int i = 0; i < activeBuilders.Length; i++)
+                            {
+                                seriesList[i] = activeBuilders[i]!.Build();
+                            }
+
+                            var df = new DataFrame(seriesList);
+                            if (df.Columns.Count > 0 && df.Columns[0].Length > 0)
+                            {
+                                yield return df;
+                            }
+                            else
+                            {
+                                df.Dispose();
+                            }
+
+                            // Reset builders for next chunk
+                            foreach (var builder in builders) builder?.Dispose();
+                            builders = CreateBuilders(allHeaders, allTypes, _columns);
+                        }
+                    }
+
+                    reader.AdvanceTo(buffer.Start, buffer.End);
+
+                    if (result.IsCompleted || (_nRows.HasValue && _totalRowsRead >= _nRows.Value))
+                    {
+                        break;
+                    }
                 }
             }
-
-            if (builders != null)
+            finally
             {
-                foreach (var builder in builders) builder?.Dispose();
+                if (builders != null)
+                {
+                    foreach (var builder in builders) builder?.Dispose();
+                }
+                await reader.CompleteAsync();
             }
         }
 

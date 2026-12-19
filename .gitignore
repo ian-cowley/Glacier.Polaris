@@ -38,7 +38,31 @@ test_normal.txt
 # Secrets and local configuration (Zero Secrets Policy)
 appsettings*.json
 !appsettings.template.json
+.env
+.env.*
+!.env.example
 *.env*
+.vault_pass
+*.vault
+*.pem
+*.key
+*.pfx
+*.p12
+*.cer
+*.crt
+*.jks
+*.keystore
+id_rsa
+id_ed25519
+id_ecdsa
+*secret*
+appsettings.*.local.json
+appsettings.Secrets.json
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
 
 # NuGet
 *.nupkg

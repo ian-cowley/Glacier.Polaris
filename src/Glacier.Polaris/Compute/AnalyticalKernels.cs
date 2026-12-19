@@ -88,8 +88,8 @@ namespace Glacier.Polaris.Compute
 
         public static DataFrame Kde(ISeries series, double bandwidth, int gridPoints = 100)
         {
-            if (bandwidth <= 0) throw new ArgumentException("Bandwidth must be positive");
-            if (gridPoints <= 0) throw new ArgumentException("Grid points must be positive");
+            if (!double.IsFinite(bandwidth) || bandwidth <= 0) throw new ArgumentException("Bandwidth must be finite and positive", nameof(bandwidth));
+            if (gridPoints <= 0 || gridPoints > 1_000_000) throw new ArgumentOutOfRangeException(nameof(gridPoints), "Grid points must be between 1 and 1,000,000.");
 
             int n = series.Length;
             if (n == 0)
@@ -130,7 +130,7 @@ namespace Glacier.Polaris.Compute
             // Define grid coordinates spanning [min - 3h, max + 3h]
             double gridMin = min - 3.0 * bandwidth;
             double gridMax = max + 3.0 * bandwidth;
-            double step = (gridMax - gridMin) / (gridPoints - 1);
+            double step = gridPoints == 1 ? 0.0 : (gridMax - gridMin) / (gridPoints - 1);
 
             var grids = new Float64Series("grid", gridPoints);
             var densities = new Float64Series("density", gridPoints);
@@ -140,7 +140,7 @@ namespace Glacier.Polaris.Compute
             // Compute Gaussian KDE density for each grid coordinate
             System.Threading.Tasks.Parallel.For(0, gridPoints, g =>
             {
-                double xg = gridMin + g * step;
+                double xg = gridPoints == 1 ? 0.5 * (min + max) : gridMin + g * step;
                 grids.Memory.Span[g] = xg;
 
                 double sum = 0;

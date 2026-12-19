@@ -616,13 +616,22 @@ namespace Glacier.Polaris.Compute
         {
             int n = data.Length;
             var idx = new int[n];
-            var keys = new long[n];
+            var keys = new ulong[n];
             for (int i = 0; i < n; i++)
             {
-                long val = BitConverter.DoubleToInt64Bits(data[i]);
-                if (val < 0) val ^= long.MaxValue;
-                else val ^= unchecked((long)0x8000000000000000);
-                keys[i] = val;
+                double d = data[i];
+                ulong bits;
+                if (double.IsNaN(d))
+                {
+                    bits = ulong.MaxValue;
+                }
+                else
+                {
+                    if (d == 0.0) d = 0.0; // canonicalize -0.0 to +0.0
+                    long raw = BitConverter.DoubleToInt64Bits(d);
+                    bits = raw < 0 ? ~(ulong)raw : (ulong)raw ^ 0x8000000000000000UL;
+                }
+                keys[i] = bits;
             }
             for (int i = 0; i < n; i++) idx[i] = i;
             Array.Sort(keys, idx);
