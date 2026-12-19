@@ -1,4 +1,5 @@
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -97,11 +98,285 @@ namespace Glacier.Polaris.Compute
             }
         }
 
-        /// <summary>Element-wise UTF-8 comparison with Kleene null propagation and prefix short-circuiting.</summary>
+        /// <summary>UTF-8 suffix match against <paramref name="suffix"/> using length and inline descriptor short-circuiting.</summary>
+        public static void EndsWith(Utf8ViewSeries column, ReadOnlySpan<byte> suffix, Span<bool> results)
+        {
+            ArgumentNullException.ThrowIfNull(column);
+            if (results.Length < column.Length)
+                throw new ArgumentException("Results span must be at least as long as column length.", nameof(results));
+
+            int len = column.Length;
+            var views = column.Views;
+            var buffers = column.DataBuffers;
+            var mask = column.ValidityMask;
+
+            int suffixLen = suffix.Length;
+            if (suffixLen == 0)
+            {
+                for (int i = 0; i < len; i++) results[i] = mask.IsValid(i);
+                return;
+            }
+
+            uint targetPrefix = StringView16.ReadPrefix(suffix);
+            ulong targetLo64 = (uint)suffixLen | ((ulong)targetPrefix << 32);
+            bool isInline = suffixLen <= StringView16.InlineCapacity;
+            ulong targetHi64 = isInline ? StringView16.FromInline(suffix).Hi64 : 0UL;
+
+            for (int i = 0; i < len; i++)
+            {
+                if (mask.IsNull(i)) { results[i] = false; continue; }
+                ref readonly var v = ref views[i];
+                if (v.Length < suffixLen) { results[i] = false; continue; }
+                if (v.Length == suffixLen)
+                {
+                    if (v.Lo64 != targetLo64) { results[i] = false; continue; }
+                    results[i] = isInline ? v.Hi64 == targetHi64 : StringView16.ResolveSpan(in v, buffers).SequenceEqual(suffix);
+                    continue;
+                }
+
+                results[i] = StringView16.ResolveSpan(in v, buffers).EndsWith(suffix);
+            }
+        }
+
+        /// <summary>UTF-8 substring match against <paramref name="needle"/> using length and inline descriptor short-circuiting.</summary>
+        public static void Contains(Utf8ViewSeries column, ReadOnlySpan<byte> needle, Span<bool> results)
+        {
+            ArgumentNullException.ThrowIfNull(column);
+            if (results.Length < column.Length)
+                throw new ArgumentException("Results span must be at least as long as column length.", nameof(results));
+
+            int len = column.Length;
+            var views = column.Views;
+            var buffers = column.DataBuffers;
+            var mask = column.ValidityMask;
+
+            int needleLen = needle.Length;
+            if (needleLen == 0)
+            {
+                for (int i = 0; i < len; i++) results[i] = mask.IsValid(i);
+                return;
+            }
+
+            uint targetPrefix = StringView16.ReadPrefix(needle);
+            ulong targetLo64 = (uint)needleLen | ((ulong)targetPrefix << 32);
+            bool isInline = needleLen <= StringView16.InlineCapacity;
+            ulong targetHi64 = isInline ? StringView16.FromInline(needle).Hi64 : 0UL;
+
+            for (int i = 0; i < len; i++)
+            {
+                if (mask.IsNull(i)) { results[i] = false; continue; }
+                ref readonly var v = ref views[i];
+                if (v.Length < needleLen) { results[i] = false; continue; }
+                if (v.Length == needleLen)
+                {
+                    if (v.Lo64 != targetLo64) { results[i] = false; continue; }
+                    results[i] = isInline ? v.Hi64 == targetHi64 : StringView16.ResolveSpan(in v, buffers).SequenceEqual(needle);
+                    continue;
+                }
+
+                results[i] = StringView16.ResolveSpan(in v, buffers).IndexOf(needle) >= 0;
+            }
+        }
+
+        /// <summary>Returns a <see cref="BooleanSeries"/> prefix match result preserving null entries.</summary>
+        public static BooleanSeries StartsWithSeries(Utf8ViewSeries column, ReadOnlySpan<byte> prefix)
+        {
+            ArgumentNullException.ThrowIfNull(column);
+            var result = new BooleanSeries(column.Name + "_startswith", column.Length);
+            StartsWith(column, prefix, result.Memory.Span);
+            if (column.ValidityMask.HasNulls)
+                result.ValidityMask.CopyFrom(column.ValidityMask);
+            return result;
+        }
+
+        /// <summary>Returns a <see cref="BooleanSeries"/> suffix match result preserving null entries.</summary>
+        public static BooleanSeries EndsWithSeries(Utf8ViewSeries column, ReadOnlySpan<byte> suffix)
+        {
+            ArgumentNullException.ThrowIfNull(column);
+            var result = new BooleanSeries(column.Name + "_endswith", column.Length);
+            EndsWith(column, suffix, result.Memory.Span);
+            if (column.ValidityMask.HasNulls)
+                result.ValidityMask.CopyFrom(column.ValidityMask);
+            return result;
+        }
+
+        /// <summary>Returns a <see cref="BooleanSeries"/> substring match result preserving null entries.</summary>
+        public static BooleanSeries ContainsSeries(Utf8ViewSeries column, ReadOnlySpan<byte> needle)
+        {
+            ArgumentNullException.ThrowIfNull(column);
+            var result = new BooleanSeries(column.Name + "_contains", column.Length);
+            Contains(column, needle, result.Memory.Span);
+            if (column.ValidityMask.HasNulls)
+                result.ValidityMask.CopyFrom(column.ValidityMask);
+            return result;
+        }
+
+        /// <summary>Returns UTF-8 byte lengths directly from <see cref="StringView16.Length"/> with zero buffer dereferences.</summary>
+        public static Int32Series Lengths(Utf8ViewSeries column)
+        {
+            ArgumentNullException.ThrowIfNull(column);
+            int len = column.Length;
+            var result = new Int32Series(column.Name + "_len", len);
+            var views = column.Views;
+            var dst = result.Memory.Span;
+            var mask = column.ValidityMask;
+
+            if (!mask.HasNulls)
+            {
+                for (int i = 0; i < len; i++)
+                    dst[i] = views[i].Length;
+            }
+            else
+            {
+                var resMask = result.ValidityMask;
+                for (int i = 0; i < len; i++)
+                {
+                    if (mask.IsNull(i))
+                    {
+                        dst[i] = 0;
+                        resMask.SetNull(i);
+                    }
+                    else
+                    {
+                        dst[i] = views[i].Length;
+                    }
+                }
+            }
+            return result;
+        }
+
+        /// <summary>Scalar UTF-8 comparison with Kleene null propagation and 4-byte prefix / 8-byte Lo64 short-circuiting.</summary>
+        public static BooleanSeries CompareScalar(Utf8ViewSeries left, ReadOnlySpan<byte> rightUtf8, FilterOperation op)
+        {
+            ArgumentNullException.ThrowIfNull(left);
+            int len = left.Length;
+            var result = new BooleanSeries(left.Name + "_cmp", len);
+            var views = left.Views;
+            var buffers = left.DataBuffers;
+            var lMask = left.ValidityMask;
+            var resSpan = result.Memory.Span;
+            var resMask = result.ValidityMask;
+
+            int rightLen = rightUtf8.Length;
+            uint rightPrefix = StringView16.ReadPrefix(rightUtf8);
+            ulong rightLo64 = (uint)rightLen | ((ulong)rightPrefix << 32);
+
+            if (op == FilterOperation.Equal || op == FilterOperation.NotEqual)
+            {
+                bool negate = op == FilterOperation.NotEqual;
+                if (rightLen <= StringView16.InlineCapacity)
+                {
+                    ulong rightHi64 = StringView16.FromInline(rightUtf8).Hi64;
+                    if (!lMask.HasNulls)
+                    {
+                        for (int i = 0; i < len; i++)
+                        {
+                            ref readonly var v = ref views[i];
+                            bool eq = v.Lo64 == rightLo64 && v.Hi64 == rightHi64;
+                            resSpan[i] = negate ? !eq : eq;
+                        }
+                    }
+                    else
+                    {
+                        for (int i = 0; i < len; i++)
+                        {
+                            if (lMask.IsNull(i)) { resMask.SetNull(i); continue; }
+                            ref readonly var v = ref views[i];
+                            bool eq = v.Lo64 == rightLo64 && v.Hi64 == rightHi64;
+                            resSpan[i] = negate ? !eq : eq;
+                        }
+                    }
+                }
+                else
+                {
+                    for (int i = 0; i < len; i++)
+                    {
+                        if (lMask.IsNull(i)) { resMask.SetNull(i); continue; }
+                        ref readonly var v = ref views[i];
+                        bool eq = v.Lo64 == rightLo64 && StringView16.ResolveSpan(in v, buffers).SequenceEqual(rightUtf8);
+                        resSpan[i] = negate ? !eq : eq;
+                    }
+                }
+                return result;
+            }
+
+            uint rightSortable = BitConverter.IsLittleEndian ? BinaryPrimitives.ReverseEndianness(rightPrefix) : rightPrefix;
+            for (int i = 0; i < len; i++)
+            {
+                if (lMask.IsNull(i)) { resMask.SetNull(i); continue; }
+                ref readonly var v = ref views[i];
+                uint ap = v.GetSortablePrefix();
+                int cmp;
+                if (ap != rightSortable)
+                {
+                    cmp = ap < rightSortable ? -1 : 1;
+                }
+                else if (Math.Min(v.Length, rightLen) <= 4)
+                {
+                    cmp = v.Length.CompareTo(rightLen);
+                }
+                else
+                {
+                    cmp = StringView16.ResolveSpan(in v, buffers).SequenceCompareTo(rightUtf8);
+                }
+
+                resSpan[i] = EvaluateOrderedOp(cmp, op);
+            }
+            return result;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool EvaluateOrderedOp(int cmp, FilterOperation op) => op switch
+        {
+            FilterOperation.Equal => cmp == 0,
+            FilterOperation.NotEqual => cmp != 0,
+            FilterOperation.GreaterThan => cmp > 0,
+            FilterOperation.GreaterThanOrEqual => cmp >= 0,
+            FilterOperation.LessThan => cmp < 0,
+            FilterOperation.LessThanOrEqual => cmp <= 0,
+            _ => false
+        };
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static FilterOperation FlipComparisonOp(FilterOperation op) => op switch
+        {
+            FilterOperation.GreaterThan => FilterOperation.LessThan,
+            FilterOperation.GreaterThanOrEqual => FilterOperation.LessThanOrEqual,
+            FilterOperation.LessThan => FilterOperation.GreaterThan,
+            FilterOperation.LessThanOrEqual => FilterOperation.GreaterThanOrEqual,
+            _ => op
+        };
+
+        /// <summary>Element-wise UTF-8 comparison with Kleene null propagation, scalar broadcast, and prefix short-circuiting.</summary>
         public static BooleanSeries Compare(Utf8ViewSeries left, Utf8ViewSeries right, FilterOperation op)
         {
             ArgumentNullException.ThrowIfNull(left);
             ArgumentNullException.ThrowIfNull(right);
+
+            if (right.Length == 1 && left.Length != 1)
+            {
+                if (right.ValidityMask.IsNull(0))
+                {
+                    var nullRes = new BooleanSeries(left.Name + "_cmp", left.Length);
+                    nullRes.ValidityMask.SetAllNull();
+                    return nullRes;
+                }
+                return CompareScalar(left, right.GetSpan(0), op);
+            }
+
+            if (left.Length == 1 && right.Length != 1)
+            {
+                if (left.ValidityMask.IsNull(0))
+                {
+                    var nullRes = new BooleanSeries(left.Name + "_cmp", right.Length);
+                    nullRes.ValidityMask.SetAllNull();
+                    return nullRes;
+                }
+                var flipped = CompareScalar(right, left.GetSpan(0), FlipComparisonOp(op));
+                flipped.Rename(left.Name + "_cmp");
+                return flipped;
+            }
+
             if (left.Length != right.Length)
                 throw new ArgumentException("Left and right Utf8ViewSeries must have equal lengths.", nameof(right));
 
@@ -135,17 +410,92 @@ namespace Glacier.Polaris.Compute
                 else
                 {
                     int cmp = StringView16.Compare(in lViews[i], lBufs, in rViews[i], rBufs);
-                    resSpan[i] = op switch
-                    {
-                        FilterOperation.GreaterThan => cmp > 0,
-                        FilterOperation.GreaterThanOrEqual => cmp >= 0,
-                        FilterOperation.LessThan => cmp < 0,
-                        FilterOperation.LessThanOrEqual => cmp <= 0,
-                        _ => false
-                    };
+                    resSpan[i] = EvaluateOrderedOp(cmp, op);
                 }
             }
             return result;
+        }
+
+        /// <summary>Compares a <see cref="Utf8ViewSeries"/> against a <see cref="Utf8StringSeries"/> with scalar broadcast and prefix short-circuiting.</summary>
+        public static BooleanSeries CompareMixed(Utf8ViewSeries left, Utf8StringSeries right, FilterOperation op)
+        {
+            ArgumentNullException.ThrowIfNull(left);
+            ArgumentNullException.ThrowIfNull(right);
+
+            if (right.Length == 1 && left.Length != 1)
+            {
+                if (right.ValidityMask.IsNull(0))
+                {
+                    var nullRes = new BooleanSeries(left.Name + "_cmp", left.Length);
+                    nullRes.ValidityMask.SetAllNull();
+                    return nullRes;
+                }
+                return CompareScalar(left, right.GetStringSpan(0), op);
+            }
+
+            bool leftScalar = left.Length == 1 && right.Length != 1;
+            if (!leftScalar && left.Length != right.Length)
+                throw new ArgumentException("Left and right string series must have equal lengths.", nameof(right));
+
+            int len = Math.Max(left.Length, right.Length);
+            var result = new BooleanSeries(left.Name + "_cmp", len);
+            var lViews = left.Views;
+            var lBufs = left.DataBuffers;
+            var lMask = left.ValidityMask;
+            var rMask = right.ValidityMask;
+            var resSpan = result.Memory.Span;
+            var resMask = result.ValidityMask;
+
+            if (leftScalar && lMask.IsNull(0))
+            {
+                resMask.SetAllNull();
+                return result;
+            }
+
+            for (int i = 0; i < len; i++)
+            {
+                int li = leftScalar ? 0 : i;
+                if (lMask.IsNull(li) || rMask.IsNull(i))
+                {
+                    resMask.SetNull(i);
+                    continue;
+                }
+
+                ref readonly var lv = ref lViews[li];
+                ReadOnlySpan<byte> rSpan = right.GetStringSpan(i);
+                uint rp = StringView16.ReadPrefix(rSpan);
+
+                if (op == FilterOperation.Equal || op == FilterOperation.NotEqual)
+                {
+                    bool eq = lv.Length == rSpan.Length &&
+                              lv.Prefix == rp &&
+                              StringView16.ResolveSpan(in lv, lBufs).SequenceEqual(rSpan);
+                    resSpan[i] = op == FilterOperation.NotEqual ? !eq : eq;
+                }
+                else
+                {
+                    uint lSort = lv.GetSortablePrefix();
+                    uint rSort = BitConverter.IsLittleEndian ? BinaryPrimitives.ReverseEndianness(rp) : rp;
+                    int cmp;
+                    if (lSort != rSort)
+                        cmp = lSort < rSort ? -1 : 1;
+                    else if (Math.Min(lv.Length, rSpan.Length) <= 4)
+                        cmp = lv.Length.CompareTo(rSpan.Length);
+                    else
+                        cmp = StringView16.ResolveSpan(in lv, lBufs).SequenceCompareTo(rSpan);
+
+                    resSpan[i] = EvaluateOrderedOp(cmp, op);
+                }
+            }
+            return result;
+        }
+
+        /// <summary>Compares a <see cref="Utf8StringSeries"/> against a <see cref="Utf8ViewSeries"/> with scalar broadcast and prefix short-circuiting.</summary>
+        public static BooleanSeries CompareMixed(Utf8StringSeries left, Utf8ViewSeries right, FilterOperation op)
+        {
+            var res = CompareMixed(right, left, FlipComparisonOp(op));
+            res.Rename(left.Name + "_cmp");
+            return res;
         }
 
         /// <summary>Filters a <see cref="Utf8ViewSeries"/> by copying only matching 16-byte <see cref="StringView16"/> descriptors.</summary>

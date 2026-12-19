@@ -64,6 +64,17 @@ namespace Glacier.Polaris
         internal static ISeries CloneWithName(this ISeries col, string newName)
         {
             ISeries newCol;
+            if (col is Utf8ViewSeries uv)
+            {
+                var cloned = new Utf8ViewSeries(newName, uv.Length);
+                if (uv.Length > 0)
+                {
+                    cloned.AttachSourceBuffers(uv.DataBuffers.ToArray(), out _);
+                    uv.Views.CopyTo(cloned.ViewsMemory.Span);
+                    cloned.ValidityMask.CopyFrom(uv.ValidityMask);
+                }
+                return cloned;
+            }
             if (col is Utf8StringSeries u8)
             {
                 int usedBytes = u8.Length > 0 ? u8.Offsets.Span[u8.Length] : 0;
@@ -172,7 +183,13 @@ public static ISeries ArgMax(this ISeries series) => AggregationKernels.ArgMax(s
             throw new NotSupportedException($"Casting {series.DataType.Name} to {targetType.Name} not implemented.");
         }
 
-        public static ISeries StartsWith(this ISeries series, string prefix)
+        public static ISeries StartsWith(this ISeries series, string prefix) => StartsWithCore(series, prefix);
+        private static ISeries StartsWithCore(ISeries series, string prefix)
+        {
+            if (series is Utf8ViewSeries uv) return StringViewKernels.StartsWithSeries(uv, System.Text.Encoding.UTF8.GetBytes(prefix));
+            return StartsWithLegacy(series, prefix);
+        }
+        private static ISeries StartsWithLegacy(ISeries series, string prefix)
         {
             if (series is Utf8StringSeries u8)
             {
@@ -186,7 +203,13 @@ public static ISeries ArgMax(this ISeries series) => AggregationKernels.ArgMax(s
             throw new InvalidOperationException("StartsWith only supported for Utf8StringSeries.");
         }
 
-        public static ISeries EndsWith(this ISeries series, string suffix)
+        public static ISeries EndsWith(this ISeries series, string suffix) => EndsWithCore(series, suffix);
+        private static ISeries EndsWithCore(ISeries series, string suffix)
+        {
+            if (series is Utf8ViewSeries uv) return StringViewKernels.EndsWithSeries(uv, System.Text.Encoding.UTF8.GetBytes(suffix));
+            return EndsWithLegacy(series, suffix);
+        }
+        private static ISeries EndsWithLegacy(ISeries series, string suffix)
         {
             if (series is Utf8StringSeries u8)
             {

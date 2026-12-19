@@ -446,6 +446,10 @@ namespace Glacier.Polaris.Compute
                     dst[i] = src[validIndices[i]];
                 return result;
             }
+            else if (source is Utf8ViewSeries uvDrop)
+            {
+                return uvDrop.TakeView(System.Runtime.InteropServices.CollectionsMarshal.AsSpan(validIndices).Slice(0, validCount));
+            }
             else if (source is Utf8StringSeries u8)
             {
                 var srcOffsets = u8.Offsets.Span;
@@ -503,6 +507,22 @@ namespace Glacier.Polaris.Compute
             {
                 int mid = lo + ((hi - lo) >> 1);
                 if (sorted[mid].CompareTo(value) < 0)
+                    lo = mid + 1;
+                else
+                    hi = mid;
+            }
+            return lo;
+        }
+
+        private static int BinarySearchLeftUtf8View(Utf8ViewSeries sorted, ReadOnlySpan<byte> value)
+        {
+            var views = sorted.Views;
+            var bufs = sorted.DataBuffers;
+            int lo = 0, hi = sorted.Length;
+            while (lo < hi)
+            {
+                int mid = lo + ((hi - lo) >> 1);
+                if (StringView16.ResolveSpan(in views[mid], bufs).SequenceCompareTo(value) < 0)
                     lo = mid + 1;
                 else
                     hi = mid;
@@ -571,6 +591,30 @@ namespace Glacier.Polaris.Compute
                         if (sv64.ValidityMask.IsNull(i)) { result.ValidityMask.SetNull(i); continue; }
                         resSpan[i] = BinarySearchLeft(srcSpan, valSpan[i]);
                     }
+                }
+            }
+            else if (source is Utf8ViewSeries uvSort)
+            {
+                var resSpan = result.Memory.Span;
+                if (searchValues is Utf8ViewSeries svView)
+                {
+                    for (int i = 0; i < searchLen; i++)
+                    {
+                        if (svView.ValidityMask.IsNull(i)) { result.ValidityMask.SetNull(i); continue; }
+                        resSpan[i] = BinarySearchLeftUtf8View(uvSort, svView.GetSpan(i));
+                    }
+                }
+                else if (searchValues is Utf8StringSeries svStr)
+                {
+                    for (int i = 0; i < searchLen; i++)
+                    {
+                        if (svStr.ValidityMask.IsNull(i)) { result.ValidityMask.SetNull(i); continue; }
+                        resSpan[i] = BinarySearchLeftUtf8View(uvSort, svStr.GetStringSpan(i));
+                    }
+                }
+                else
+                {
+                    for (int i = 0; i < searchLen; i++) resSpan[i] = BinarySearchLeftUtf8View(uvSort, ReadOnlySpan<byte>.Empty);
                 }
             }
             else if (source is Utf8StringSeries u8)

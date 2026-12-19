@@ -224,6 +224,10 @@ namespace Glacier.Polaris.Compute
                 Take<double>(f64.Memory.Span, indices, result.Memory.Span);
                 return result;
             }
+            if (source is Utf8ViewSeries uv)
+            {
+                return uv.TakeView(indices);
+            }
             if (source is Utf8StringSeries u8)
             {
                 // String Take is more complex due to flat byte buffer.

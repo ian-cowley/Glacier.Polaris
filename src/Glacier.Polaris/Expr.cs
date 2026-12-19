@@ -453,6 +453,7 @@ namespace Glacier.Polaris
         internal static Expr Str_ExtractAllOp(Expr e, string pattern) => null!;
         internal static Expr Str_JsonDecodeOp(Expr e) => null!;
         internal static Expr Str_JsonEncodeOp(Expr e) => null!;
+        internal static Expr Str_ToViewOp(Expr e) => null!;
         internal static Expr GatherEveryOp(Expr e, int n, int offset) => null!;
         internal static Expr SearchSortedOp(Expr e, Expr element) => null!;
         internal static Expr SliceOp(Expr e, int offset, int? length) => null!;
@@ -654,6 +655,12 @@ namespace Glacier.Polaris
         public Expr JsonEncode()
         {
             var method = ExprOpMethods.Str_JsonEncodeOp;
+            return new Expr(System.Linq.Expressions.Expression.Call(null, method, _expr.Expression));
+        }
+
+        public Expr ToView()
+        {
+            var method = ExprOpMethods.Str_ToViewOp;
             return new Expr(System.Linq.Expressions.Expression.Call(null, method, _expr.Expression));
         }
     }
@@ -1151,6 +1158,7 @@ namespace Glacier.Polaris
         internal static readonly System.Reflection.MethodInfo Str_ToLowerOp = ((Func<Expr, Expr>)Expr.Str_ToLowerOp).Method;
         internal static readonly System.Reflection.MethodInfo Str_ToTitlecaseOp = ((Func<Expr, Expr>)Expr.Str_ToTitlecaseOp).Method;
         internal static readonly System.Reflection.MethodInfo Str_ToUpperOp = ((Func<Expr, Expr>)Expr.Str_ToUpperOp).Method;
+        internal static readonly System.Reflection.MethodInfo Str_ToViewOp = ((Func<Expr, Expr>)Expr.Str_ToViewOp).Method;
         internal static readonly System.Reflection.MethodInfo Struct_FieldOp = ((Func<Expr, string, Expr>)Expr.Struct_FieldOp).Method;
         internal static readonly System.Reflection.MethodInfo Struct_JsonEncodeOp = ((Func<Expr, Expr>)Expr.Struct_JsonEncodeOp).Method;
         internal static readonly System.Reflection.MethodInfo Struct_RenameFieldsOp = ((Func<Expr, string[], Expr>)Expr.Struct_RenameFieldsOp).Method;

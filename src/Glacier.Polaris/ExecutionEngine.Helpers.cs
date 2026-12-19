@@ -36,6 +36,7 @@ namespace Glacier.Polaris
 
         private ISeries CreateLiteralSeries(object? val, int rowCount)
         {
+            if (val is null) return new Data.NullSeries("lit", rowCount);
             if (val is int i) return new Data.Int32Series("lit", Enumerable.Repeat(i, rowCount).ToArray());
             if (val is double d) return new Data.Float64Series("lit", Enumerable.Repeat(d, rowCount).ToArray());
             if (val is string s) return new Data.Utf8StringSeries("lit", Enumerable.Repeat(s, rowCount).ToArray());
@@ -53,6 +54,9 @@ namespace Glacier.Polaris
             if (left is Data.Int64Series l64 && right is Data.Int64Series r64) return Compute.ComparisonKernels.Compare(l64, r64, op);
             if (left is Data.BooleanSeries lBool && right is Data.BooleanSeries rBool) return Compute.ComparisonKernels.Compare(lBool, rBool, op);
             if (left is Data.Utf8StringSeries lStr && right is Data.Utf8StringSeries rStr) return CompareStringSeries(lStr, rStr, op);
+            if (left is Data.Utf8ViewSeries lView && right is Data.Utf8ViewSeries rView) return Compute.StringViewKernels.Compare(lView, rView, op);
+            if (left is Data.Utf8ViewSeries lViewMix && right is Data.Utf8StringSeries rStrMix) return Compute.StringViewKernels.CompareMixed(lViewMix, rStrMix, op);
+            if (left is Data.Utf8StringSeries lStrMix && right is Data.Utf8ViewSeries rViewMix) return Compute.StringViewKernels.CompareMixed(lStrMix, rViewMix, op);
             // Promote minor integer types to Int32 / Int64 / Float64 for comparison
             if (left is Data.Int8Series || left is Data.Int16Series || left is Data.UInt8Series || left is Data.UInt16Series)
                 return DispatchCompare(PromoteToInt32Series(left), right, op);
@@ -137,6 +141,19 @@ namespace Glacier.Polaris
                 else result.Memory.Span.Fill(bs.Memory.Span[0]);
                 return result;
             }
+            if (series is Data.Utf8ViewSeries uv && series.Length == 1)
+            {
+                var result = new Data.Utf8ViewSeries(series.Name, length);
+                if (length == 0) return result;
+                if (isScalarNull) result.ValidityMask.SetAllNull();
+                else
+                {
+                    if (!uv.Views[0].IsInline)
+                        result.AttachSourceBuffers(uv.DataBuffers.ToArray(), out _);
+                    result.ViewsMemory.Span.Fill(uv.Views[0]);
+                }
+                return result;
+            }
             return series;
         }
 
@@ -178,6 +195,19 @@ namespace Glacier.Polaris
                 var result = new Data.DecimalSeries(series.Name, length);
                 if (isScalarNull) result.ValidityMask.SetAllNull();
                 else result.Memory.Span.Fill(dec.Memory.Span[0]);
+                return result;
+            }
+            if (series is Data.Utf8ViewSeries uv && series.Length == 1)
+            {
+                var result = new Data.Utf8ViewSeries(series.Name, length);
+                if (length == 0) return result;
+                if (isScalarNull) result.ValidityMask.SetAllNull();
+                else
+                {
+                    if (!uv.Views[0].IsInline)
+                        result.AttachSourceBuffers(uv.DataBuffers.ToArray(), out _);
+                    result.ViewsMemory.Span.Fill(uv.Views[0]);
+                }
                 return result;
             }
             return series;

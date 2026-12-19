@@ -79,14 +79,21 @@ namespace Glacier.Polaris
                     bool isUtf8Encoding = encoding.Equals("utf-8", StringComparison.OrdinalIgnoreCase) || encoding.Equals("utf8", StringComparison.OrdinalIgnoreCase);
                     if (isUtf8Encoding)
                     {
-                        // Utf8String → Binary (EncodeUtf8)
+                        // Utf8String / Utf8View → Binary (EncodeUtf8)
+                        if (series is Data.Utf8ViewSeries uvEnc)
+                        {
+                            using var tmp = uvEnc.ToUtf8StringSeries();
+                            var result = Compute.BinaryKernels.EncodeUtf8(tmp);
+                            disposables.Add(result);
+                            return result;
+                        }
                         if (series is Data.Utf8StringSeries utf8)
                         {
                             var result = Compute.BinaryKernels.EncodeUtf8(utf8);
                             disposables.Add(result);
                             return result;
                         }
-                        throw new NotSupportedException("Bin.Encode('utf-8') requires Utf8StringSeries.");
+                        throw new NotSupportedException("Bin.Encode('utf-8') requires Utf8StringSeries or Utf8ViewSeries.");
                     }
                     else
                     {
@@ -119,6 +126,13 @@ namespace Glacier.Polaris
                     }
                     else
                     {
+                        if (series is Data.Utf8ViewSeries uvDec)
+                        {
+                            using var tmp = uvDec.ToUtf8StringSeries();
+                            var result = Compute.BinaryKernels.Decode(tmp, encoding);
+                            disposables.Add(result);
+                            return result;
+                        }
                         if (series is Data.Utf8StringSeries utf8)
                         {
                             // hex/base64 string → binary (round-trip decode)
@@ -126,7 +140,7 @@ namespace Glacier.Polaris
                             disposables.Add(result);
                             return result;
                         }
-                        throw new NotSupportedException($"Bin.Decode('{encoding}') requires Utf8StringSeries.");
+                        throw new NotSupportedException($"Bin.Decode('{encoding}') requires Utf8StringSeries or Utf8ViewSeries.");
                     }
                 }
 
@@ -397,6 +411,10 @@ namespace Glacier.Polaris
                     {
                         result = Compute.ListKernels.Contains(list, value);
                     }
+                    else if (series is Data.Utf8ViewSeries uvContains && value is string uvPattern)
+                    {
+                        result = Compute.StringViewKernels.ContainsSeries(uvContains, System.Text.Encoding.UTF8.GetBytes(uvPattern));
+                    }
                     else if (series is Data.Utf8StringSeries utf8 && value is string pattern)
                     {
                         using var intRes = new Data.Int32Series(utf8.Name + "_contains", utf8.Length);
@@ -436,6 +454,16 @@ namespace Glacier.Polaris
                     {
                         result = Compute.ListKernels.Join(list, separator);
                     }
+                    else if (series is Data.Utf8ViewSeries uvJoin)
+                    {
+                        var parts = new List<string>(uvJoin.Length);
+                        for (int i = 0; i < uvJoin.Length; i++)
+                        {
+                            if (!uvJoin.ValidityMask.IsNull(i))
+                                parts.Add(uvJoin.GetString(i)!);
+                        }
+                        result = Data.Utf8ViewSeries.FromStrings(uvJoin.Name + "_join", new string?[] { string.Join(separator, parts) });
+                    }
                     else if (series is Data.Utf8StringSeries utf8)
                     {
                         var parts = new List<string>(utf8.Length);
@@ -448,7 +476,7 @@ namespace Glacier.Polaris
                     }
                     else
                     {
-                        throw new NotSupportedException($"Join requires ListSeries or Utf8StringSeries, got {series.GetType().Name}.");
+                        throw new NotSupportedException($"Join requires ListSeries, Utf8StringSeries, or Utf8ViewSeries, got {series.GetType().Name}.");
                     }
                     disposables.Add(result);
                     return result;
@@ -527,7 +555,7 @@ namespace Glacier.Polaris
             return null;
         }
 
-        private static ISeries EvaluateCoalesceTwo(ISeries left, ISeries fallback)
+        internal static ISeries EvaluateCoalesceTwo(ISeries left, ISeries fallback)
         {
             int len = left.Length;
             if (fallback.Length != 1 && fallback.Length != len)
@@ -535,8 +563,123 @@ namespace Glacier.Polaris
 
             bool broadcastFallback = fallback.Length == 1 && len > 1;
 
+            if (fallback is Data.NullSeries)
+            {
+                return left.Clone();
+            }
+
+            if (left is Data.NullSeries)
+            {
+                if (fallback.Length == len)
+                {
+                    var cloned = fallback.Clone();
+                    cloned.Rename(left.Name);
+                    return cloned;
+                }
+                if (len == 0)
+                {
+                    var empty = fallback.CloneEmpty(0);
+                    empty.Rename(left.Name);
+                    return empty;
+                }
+                if (fallback.Length == 1 && !fallback.ValidityMask.IsValid(0))
+                {
+                    return new Data.NullSeries(left.Name, len);
+                }
+                if (fallback is Data.Utf8ViewSeries fbView)
+                {
+                    var uvDst = new Data.Utf8ViewSeries(left.Name, len);
+                    try
+                    {
+                        if (!fbView.Views[0].IsInline)
+                            uvDst.AttachSourceBuffers(fbView.DataBuffers.ToArray(), out _);
+                        uvDst.ViewsMemory.Span.Fill(fbView.Views[0]);
+                        return uvDst;
+                    }
+                    catch
+                    {
+                        uvDst.Dispose();
+                        throw;
+                    }
+                }
+                int[] zeroIndices = new int[len];
+                var broadcastResult = Compute.UniqueKernels.CreateSeriesForTake(fallback, zeroIndices, left.Name);
+                try
+                {
+                    fallback.Take(broadcastResult, zeroIndices);
+                    return broadcastResult;
+                }
+                catch
+                {
+                    broadcastResult.Dispose();
+                    throw;
+                }
+            }
+
+            if (left is Data.Utf8ViewSeries leftView)
+            {
+                if (fallback is not (Data.Utf8ViewSeries or Data.Utf8StringSeries))
+                    throw new NotSupportedException($"FillNull(Expr) cannot coerce {fallback.DataType.Name} into Utf8View.");
+
+                Data.Utf8ViewSeries? ownedFbView = fallback as Data.Utf8ViewSeries;
+                Data.Utf8ViewSeries? tempFbView = null;
+                if (ownedFbView == null)
+                {
+                    tempFbView = Data.Utf8ViewSeries.FromUtf8Series((Data.Utf8StringSeries)fallback);
+                    ownedFbView = tempFbView;
+                }
+
+                var viewResult = new Data.Utf8ViewSeries(leftView.Name, len);
+                try
+                {
+                    viewResult.AttachSourceBuffers(leftView.DataBuffers.ToArray(), out var leftRemap);
+                    viewResult.AttachSourceBuffers(ownedFbView.DataBuffers.ToArray(), out var fbRemap);
+                    var dstViews = viewResult.ViewsMemory.Span;
+                    var lViews = leftView.Views;
+                    var fViews = ownedFbView.Views;
+
+                    for (int i = 0; i < len; i++)
+                    {
+                        if (leftView.ValidityMask.IsValid(i))
+                        {
+                            dstViews[i] = Data.Utf8ViewSeries.RemapView(in lViews[i], leftRemap);
+                            viewResult.ValidityMask.SetValid(i);
+                        }
+                        else
+                        {
+                            int fi = broadcastFallback ? 0 : i;
+                            if (ownedFbView.ValidityMask.IsNull(fi))
+                            {
+                                viewResult.ValidityMask.SetNull(i);
+                                dstViews[i] = default;
+                            }
+                            else
+                            {
+                                dstViews[i] = Data.Utf8ViewSeries.RemapView(in fViews[fi], fbRemap);
+                                viewResult.ValidityMask.SetValid(i);
+                            }
+                        }
+                    }
+                    return viewResult;
+                }
+                catch
+                {
+                    viewResult.Dispose();
+                    throw;
+                }
+                finally
+                {
+                    tempFbView?.Dispose();
+                }
+            }
+
             if (left is Data.Utf8StringSeries leftStr)
             {
+                if (fallback is Data.Utf8ViewSeries fbViewForStr)
+                {
+                    using var fbAsUtf8 = fbViewForStr.ToUtf8StringSeries();
+                    return EvaluateCoalesceTwo(leftStr, fbAsUtf8);
+                }
                 if (fallback is not Data.Utf8StringSeries fbStr)
                     throw new NotSupportedException($"FillNull(Expr) cannot coerce {fallback.DataType.Name} into Utf8String.");
 

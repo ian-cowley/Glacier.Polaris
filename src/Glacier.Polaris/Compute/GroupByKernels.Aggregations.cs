@@ -23,6 +23,18 @@ namespace Glacier.Polaris.Compute
                             keyCol.Memory.Span[i] = i32Key.Memory.Span[groups[i][0]];
                     resultColumns.Add(keyCol);
                 }
+                else if (col is Utf8ViewSeries uvKey)
+                {
+                    var keyCol = new Utf8ViewSeries(keyName, groupCount);
+                    for (int i = 0; i < groupCount; i++)
+                    {
+                        if (groups[i].Count > 0)
+                            uvKey.Take(keyCol, groups[i][0], i);
+                        else
+                            keyCol.ValidityMask.SetNull(i);
+                    }
+                    resultColumns.Add(keyCol);
+                }
                 else if (col is Utf8StringSeries u8Key)
                 {
                     var keyCol = new Utf8StringSeries(keyName, groupCount);
@@ -45,6 +57,19 @@ namespace Glacier.Polaris.Compute
                     for (int i = 0; i < groupCount; i++)
                         if (groups[i].Count > 0)
                             i64Key.Take(keyCol, groups[i][0], i);
+                    resultColumns.Add(keyCol);
+                }
+                else
+                {
+                    var keyCol = col.CloneEmpty(groupCount);
+                    keyCol.Rename(keyName);
+                    for (int i = 0; i < groupCount; i++)
+                    {
+                        if (groups[i].Count > 0)
+                            col.Take(keyCol, groups[i][0], i);
+                        else
+                            keyCol.ValidityMask.SetNull(i);
+                    }
                     resultColumns.Add(keyCol);
                 }
             }
@@ -127,6 +152,26 @@ namespace Glacier.Polaris.Compute
                         i32Dest.Memory.Span[i] = min;
                     });
                 }
+                else if (resultCol is Utf8ViewSeries uvMinDest && source is Utf8ViewSeries uvMinSource)
+                {
+                    var bufs = uvMinSource.DataBuffers.ToArray();
+                    uvMinDest.AttachSourceBuffers(bufs, out _);
+                    var srcViews = uvMinSource.Views;
+                    var dstViews = uvMinDest.ViewsMemory.Span;
+                    var srcMask = uvMinSource.ValidityMask;
+                    for (int i = 0; i < groupCount; i++)
+                    {
+                        int bestIdx = -1;
+                        foreach (int idx in groups[i])
+                        {
+                            if (srcMask.IsNull(idx)) continue;
+                            if (bestIdx < 0 || StringView16.Compare(in srcViews[idx], bufs, in srcViews[bestIdx], bufs) < 0)
+                                bestIdx = idx;
+                        }
+                        if (bestIdx < 0) isNull[i] = true;
+                        else dstViews[i] = srcViews[bestIdx];
+                    }
+                }
                 else if (resultCol is Int64Series i64Dest && source is Int64Series i64Source)
                 {
                     System.Threading.Tasks.Parallel.For(0, groupCount, options, i =>
@@ -167,6 +212,26 @@ namespace Glacier.Polaris.Compute
                         foreach (int idx in groups[i]) if (i32Source.Memory.Span[idx] > max) max = i32Source.Memory.Span[idx];
                         i32Dest.Memory.Span[i] = max;
                     });
+                }
+                else if (resultCol is Utf8ViewSeries uvMaxDest && source is Utf8ViewSeries uvMaxSource)
+                {
+                    var bufs = uvMaxSource.DataBuffers.ToArray();
+                    uvMaxDest.AttachSourceBuffers(bufs, out _);
+                    var srcViews = uvMaxSource.Views;
+                    var dstViews = uvMaxDest.ViewsMemory.Span;
+                    var srcMask = uvMaxSource.ValidityMask;
+                    for (int i = 0; i < groupCount; i++)
+                    {
+                        int bestIdx = -1;
+                        foreach (int idx in groups[i])
+                        {
+                            if (srcMask.IsNull(idx)) continue;
+                            if (bestIdx < 0 || StringView16.Compare(in srcViews[idx], bufs, in srcViews[bestIdx], bufs) > 0)
+                                bestIdx = idx;
+                        }
+                        if (bestIdx < 0) isNull[i] = true;
+                        else dstViews[i] = srcViews[bestIdx];
+                    }
                 }
                 else if (resultCol is Int64Series i64Dest && source is Int64Series i64Source)
                 {
@@ -249,6 +314,27 @@ namespace Glacier.Polaris.Compute
                         else
                             isNull[i] = true;
                     });
+                }
+                else if (resultCol is Utf8ViewSeries uvFirstDest && source is Utf8ViewSeries uvFirstSource)
+                {
+                    var bufs = uvFirstSource.DataBuffers.ToArray();
+                    uvFirstDest.AttachSourceBuffers(bufs, out _);
+                    var srcViews = uvFirstSource.Views;
+                    var dstViews = uvFirstDest.ViewsMemory.Span;
+                    var srcMask = uvFirstSource.ValidityMask;
+                    for (int i = 0; i < groupCount; i++)
+                    {
+                        if (groups[i].Count > 0)
+                        {
+                            int idx = groups[i][0];
+                            if (srcMask.IsNull(idx)) isNull[i] = true;
+                            else dstViews[i] = srcViews[idx];
+                        }
+                        else
+                        {
+                            isNull[i] = true;
+                        }
+                    }
                 }
                 else if (resultCol is Int64Series i64Dest && source is Int64Series i64Source)
                 {
@@ -399,16 +485,34 @@ namespace Glacier.Polaris.Compute
             else if (aggType == "nunique")
             {
                 var dest = (Int32Series)resultCol;
-                System.Threading.Tasks.Parallel.For(0, groupCount, options, i =>
+                if (source is Utf8ViewSeries uvNu)
                 {
-                    var seen = new HashSet<double>();
-                    foreach (int idx in groups[i])
+                    System.Threading.Tasks.Parallel.For(0, groupCount, options, i =>
                     {
-                        double val = GetValueAsDouble(source, idx);
-                        if (!seen.Contains(val)) seen.Add(val);
-                    }
-                    dest.Memory.Span[i] = seen.Count;
-                });
+                        var seen = new HashSet<string>(StringComparer.Ordinal);
+                        var mask = uvNu.ValidityMask;
+                        for (int k = 0; k < groups[i].Count; k++)
+                        {
+                            int idx = groups[i][k];
+                            if (mask.IsNull(idx)) continue;
+                            seen.Add(uvNu.GetString(idx)!);
+                        }
+                        dest.Memory.Span[i] = seen.Count;
+                    });
+                }
+                else
+                {
+                    System.Threading.Tasks.Parallel.For(0, groupCount, options, i =>
+                    {
+                        var seen = new HashSet<double>();
+                        foreach (int idx in groups[i])
+                        {
+                            double val = GetValueAsDouble(source, idx);
+                            if (!seen.Contains(val)) seen.Add(val);
+                        }
+                        dest.Memory.Span[i] = seen.Count;
+                    });
+                }
             }
             else if (aggType == "all")
             {
@@ -509,6 +613,7 @@ namespace Glacier.Polaris.Compute
             {
                 if (source is Int32Series) return new Int32Series($"{name}_{agg}", length);
                 if (source is Int64Series) return new Int64Series($"{name}_{agg}", length);
+                if (source is Utf8ViewSeries) return new Utf8ViewSeries($"{name}_{agg}", length);
             }
             return new Float64Series($"{name}_{agg}", length);
         }

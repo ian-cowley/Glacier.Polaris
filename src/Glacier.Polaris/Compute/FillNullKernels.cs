@@ -10,6 +10,7 @@ namespace Glacier.Polaris.Compute
         {
             if (source is Data.Int32Series i32) return FillInt32(i32, strategy);
             if (source is Data.Float64Series f64) return FillFloat64(f64, strategy);
+            if (source is Data.Utf8ViewSeries uv) return FillUtf8View(uv, strategy);
             if (source is Data.Utf8StringSeries utf8) return FillUtf8(utf8, strategy);
             return source;
         }
@@ -33,6 +34,80 @@ namespace Glacier.Polaris.Compute
                 double fillVal = v64.Memory.Span[0];
                 Memory.ValidityMask.BulkFillNulls(srcSpan, resSpan, source.ValidityMask, fillVal, result.ValidityMask);
                 return result;
+            }
+            if (source is Data.Utf8ViewSeries uvFill && (value is Data.Utf8ViewSeries || value is Data.Utf8StringSeries))
+            {
+                int n = uvFill.Length;
+                var result = new Data.Utf8ViewSeries(uvFill.Name, n);
+                try
+                {
+                    var srcViews = uvFill.Views;
+                    var dstViews = result.ViewsMemory.Span;
+                    var srcMask = uvFill.ValidityMask;
+                    var resMask = result.ValidityMask;
+
+                    result.AttachSourceBuffers(uvFill.DataBuffers.ToArray(), out var srcRemap);
+
+                    if (!srcMask.HasNulls)
+                    {
+                        if (srcRemap == null) srcViews.CopyTo(dstViews);
+                        else
+                        {
+                            for (int i = 0; i < n; i++)
+                                dstViews[i] = Data.Utf8ViewSeries.RemapView(in srcViews[i], srcRemap);
+                        }
+                        return result;
+                    }
+
+                    bool fillIsNull = value.Length == 0 || value.ValidityMask.IsNull(0);
+                    Data.StringView16 fillView = default;
+                    if (!fillIsNull)
+                    {
+                        if (value is Data.Utf8ViewSeries fv)
+                        {
+                            result.AttachSourceBuffers(fv.DataBuffers.ToArray(), out var fillRemap);
+                            fillView = Data.Utf8ViewSeries.RemapView(in fv.Views[0], fillRemap);
+                        }
+                        else if (value is Data.Utf8StringSeries fs)
+                        {
+                            ReadOnlySpan<byte> fillBytes = fs.GetStringSpan(0);
+                            if (fillBytes.Length <= Data.StringView16.InlineCapacity)
+                            {
+                                fillView = Data.StringView16.FromInline(fillBytes);
+                            }
+                            else
+                            {
+                                byte[] copyBuf = fillBytes.ToArray();
+                                result.AttachSourceBuffers(new[] { copyBuf }, out var copyRemap);
+                                var raw = Data.StringView16.FromOutline(copyBuf.Length, Data.StringView16.ReadPrefix(copyBuf), 0, 0);
+                                fillView = Data.Utf8ViewSeries.RemapView(in raw, copyRemap);
+                            }
+                        }
+                    }
+
+                    for (int i = 0; i < n; i++)
+                    {
+                        if (srcMask.IsValid(i))
+                        {
+                            dstViews[i] = Data.Utf8ViewSeries.RemapView(in srcViews[i], srcRemap);
+                        }
+                        else if (fillIsNull)
+                        {
+                            resMask.SetNull(i);
+                            dstViews[i] = default;
+                        }
+                        else
+                        {
+                            dstViews[i] = fillView;
+                        }
+                    }
+                    return result;
+                }
+                catch
+                {
+                    result.Dispose();
+                    throw;
+                }
             }
             if (source is Data.Utf8StringSeries utf8 && value is Data.Utf8StringSeries vStr)
             {
@@ -504,6 +579,81 @@ namespace Glacier.Polaris.Compute
             Memory.ValidityMask.BulkFillNulls(srcSpan, resSpan, mask, fillVal, result.ValidityMask);
             return result;
         }
+        private static ISeries FillUtf8View(Data.Utf8ViewSeries source, FillStrategy strategy)
+        {
+            int n = source.Length;
+            var result = new Data.Utf8ViewSeries(source.Name, n);
+            if (n == 0) return result;
+
+            result.AttachSourceBuffers(source.DataBuffers.ToArray(), out _);
+            var srcViews = source.Views;
+            var dstViews = result.ViewsMemory.Span;
+            var srcMask = source.ValidityMask;
+            var resMask = result.ValidityMask;
+
+            if (strategy == FillStrategy.Forward)
+            {
+                bool hasLast = false;
+                Data.StringView16 last = default;
+                for (int i = 0; i < n; i++)
+                {
+                    if (srcMask.IsValid(i))
+                    {
+                        last = srcViews[i];
+                        hasLast = true;
+                        dstViews[i] = last;
+                    }
+                    else if (hasLast)
+                    {
+                        dstViews[i] = last;
+                    }
+                    else
+                    {
+                        resMask.SetNull(i);
+                    }
+                }
+            }
+            else if (strategy == FillStrategy.Backward)
+            {
+                bool hasLast = false;
+                Data.StringView16 last = default;
+                for (int i = n - 1; i >= 0; i--)
+                {
+                    if (srcMask.IsValid(i))
+                    {
+                        last = srcViews[i];
+                        hasLast = true;
+                        dstViews[i] = last;
+                    }
+                    else if (hasLast)
+                    {
+                        dstViews[i] = last;
+                    }
+                    else
+                    {
+                        resMask.SetNull(i);
+                    }
+                }
+            }
+            else if (strategy == FillStrategy.Zero)
+            {
+                var empty = Data.StringView16.FromInline(ReadOnlySpan<byte>.Empty);
+                for (int i = 0; i < n; i++)
+                {
+                    dstViews[i] = srcMask.IsValid(i) ? srcViews[i] : empty;
+                }
+            }
+            else
+            {
+                for (int i = 0; i < n; i++)
+                {
+                    if (srcMask.IsValid(i)) dstViews[i] = srcViews[i];
+                    else resMask.SetNull(i);
+                }
+            }
+            return result;
+        }
+
         private static ISeries FillUtf8(Data.Utf8StringSeries source, FillStrategy strategy)
         {
             string?[] data = new string?[source.Length];
