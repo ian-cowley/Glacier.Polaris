@@ -173,131 +173,150 @@ namespace Glacier.Polaris
                     var series = EvaluateExpression(mce.Arguments[0], df, disposables);
                     string oldValue = (string)((ConstantExpression)mce.Arguments[1]).Value!;
                     string newValue = (string)((ConstantExpression)mce.Arguments[2]).Value!;
+                    if (series is Data.Utf8ViewSeries uv) { using var tmp = uv.ToUtf8StringSeries(); using var r = Compute.StringKernels.Replace(tmp, oldValue, newValue); var vr = Data.Utf8ViewSeries.FromUtf8Series(r); disposables.Add(vr); return vr; }
                     if (series is Data.Utf8StringSeries utf8) { var result = Compute.StringKernels.Replace(utf8, oldValue, newValue); disposables.Add(result); return result; }
-                    throw new NotSupportedException("Str.Replace requires Utf8StringSeries.");
+                    throw new NotSupportedException("Str.Replace requires Utf8StringSeries or Utf8ViewSeries.");
                 }
                 else if (mce.Method.Name == "Str_ReplaceAllOp")
                 {
                     var series = EvaluateExpression(mce.Arguments[0], df, disposables);
                     string oldValue = (string)((ConstantExpression)mce.Arguments[1]).Value!;
                     string newValue = (string)((ConstantExpression)mce.Arguments[2]).Value!;
+                    if (series is Data.Utf8ViewSeries uv) { using var tmp = uv.ToUtf8StringSeries(); using var r = Compute.StringKernels.ReplaceAll(tmp, oldValue, newValue); var vr = Data.Utf8ViewSeries.FromUtf8Series(r); disposables.Add(vr); return vr; }
                     if (series is Data.Utf8StringSeries utf8) { var result = Compute.StringKernels.ReplaceAll(utf8, oldValue, newValue); disposables.Add(result); return result; }
-                    throw new NotSupportedException("Str.ReplaceAll requires Utf8StringSeries.");
+                    throw new NotSupportedException("Str.ReplaceAll requires Utf8StringSeries or Utf8ViewSeries.");
                 }
                 else if (mce.Method.Name == "Str_StripOp")
                 {
                     var series = EvaluateExpression(mce.Arguments[0], df, disposables);
+                    if (series is Data.Utf8ViewSeries uv) { using var tmp = uv.ToUtf8StringSeries(); using var r = Compute.StringKernels.Strip(tmp); var vr = Data.Utf8ViewSeries.FromUtf8Series(r); disposables.Add(vr); return vr; }
                     if (series is Data.Utf8StringSeries utf8) { var result = Compute.StringKernels.Strip(utf8); disposables.Add(result); return result; }
-                    throw new NotSupportedException("Str.Strip requires Utf8StringSeries.");
+                    throw new NotSupportedException("Str.Strip requires Utf8StringSeries or Utf8ViewSeries.");
                 }
                 else if (mce.Method.Name == "Str_LStripOp")
                 {
                     var series = EvaluateExpression(mce.Arguments[0], df, disposables);
+                    if (series is Data.Utf8ViewSeries uv) { using var tmp = uv.ToUtf8StringSeries(); using var r = Compute.StringKernels.LStrip(tmp); var vr = Data.Utf8ViewSeries.FromUtf8Series(r); disposables.Add(vr); return vr; }
                     if (series is Data.Utf8StringSeries utf8) { var result = Compute.StringKernels.LStrip(utf8); disposables.Add(result); return result; }
-                    throw new NotSupportedException("Str.LStrip requires Utf8StringSeries.");
+                    throw new NotSupportedException("Str.LStrip requires Utf8StringSeries or Utf8ViewSeries.");
                 }
                 else if (mce.Method.Name == "Str_RStripOp")
                 {
                     var series = EvaluateExpression(mce.Arguments[0], df, disposables);
+                    if (series is Data.Utf8ViewSeries uv) { using var tmp = uv.ToUtf8StringSeries(); using var r = Compute.StringKernels.RStrip(tmp); var vr = Data.Utf8ViewSeries.FromUtf8Series(r); disposables.Add(vr); return vr; }
                     if (series is Data.Utf8StringSeries utf8) { var result = Compute.StringKernels.RStrip(utf8); disposables.Add(result); return result; }
-                    throw new NotSupportedException("Str.RStrip requires Utf8StringSeries.");
+                    throw new NotSupportedException("Str.RStrip requires Utf8StringSeries or Utf8ViewSeries.");
                 }
                 else if (mce.Method.Name == "Str_SplitOp")
                 {
                     var series = EvaluateExpression(mce.Arguments[0], df, disposables);
                     string separator = (string)((ConstantExpression)mce.Arguments[1]).Value!;
+                    if (series is Data.Utf8ViewSeries uv) { using var tmp = uv.ToUtf8StringSeries(); var result = Compute.StringKernels.Split(tmp, separator); disposables.Add(result); return result; }
                     if (series is Data.Utf8StringSeries utf8) { var result = Compute.StringKernels.Split(utf8, separator); disposables.Add(result); return result; }
-                    throw new NotSupportedException("Str.Split requires Utf8StringSeries.");
+                    throw new NotSupportedException("Str.Split requires Utf8StringSeries or Utf8ViewSeries.");
                 }
                 else if (mce.Method.Name == "Str_SliceOp")
                 {
                     var series = EvaluateExpression(mce.Arguments[0], df, disposables);
                     int start = (int)((ConstantExpression)mce.Arguments[1]).Value!;
                     int? length = (int?)((ConstantExpression)mce.Arguments[2]).Value;
+                    if (series is Data.Utf8ViewSeries uv) { using var tmp = uv.ToUtf8StringSeries(); using var r = Compute.StringKernels.Slice(tmp, start, length); var vr = Data.Utf8ViewSeries.FromUtf8Series(r); disposables.Add(vr); return vr; }
                     if (series is Data.Utf8StringSeries utf8) { var result = Compute.StringKernels.Slice(utf8, start, length); disposables.Add(result); return result; }
-                    throw new NotSupportedException("Str.Slice requires Utf8StringSeries.");
+                    throw new NotSupportedException("Str.Slice requires Utf8StringSeries or Utf8ViewSeries.");
                 }
                 else if (mce.Method.Name == "Str_ToDateOp")
                 {
                     var series = EvaluateExpression(mce.Arguments[0], df, disposables);
                     string? format = (string?)((ConstantExpression)mce.Arguments[1]).Value;
+                    if (series is Data.Utf8ViewSeries uv) { using var tmp = uv.ToUtf8StringSeries(); var result = Compute.StringKernels.ParseDate(tmp, format); disposables.Add(result); return result; }
                     if (series is Data.Utf8StringSeries utf8) { var result = Compute.StringKernels.ParseDate(utf8, format); disposables.Add(result); return result; }
-                    throw new NotSupportedException("Str.ToDate requires Utf8StringSeries.");
+                    throw new NotSupportedException("Str.ToDate requires Utf8StringSeries or Utf8ViewSeries.");
                 }
                 else if (mce.Method.Name == "Str_ToDatetimeOp")
                 {
                     var series = EvaluateExpression(mce.Arguments[0], df, disposables);
                     string? format = (string?)((ConstantExpression)mce.Arguments[1]).Value;
+                    if (series is Data.Utf8ViewSeries uv) { using var tmp = uv.ToUtf8StringSeries(); var result = Compute.StringKernels.ParseDatetime(tmp, format); disposables.Add(result); return result; }
                     if (series is Data.Utf8StringSeries utf8) { var result = Compute.StringKernels.ParseDatetime(utf8, format); disposables.Add(result); return result; }
-                    throw new NotSupportedException("Str.ToDatetime requires Utf8StringSeries.");
+                    throw new NotSupportedException("Str.ToDatetime requires Utf8StringSeries or Utf8ViewSeries.");
                 }
                 else if (mce.Method.Name == "Str_HeadOp")
                 {
                     var series = EvaluateExpression(mce.Arguments[0], df, disposables);
                     int n = (int)((ConstantExpression)mce.Arguments[1]).Value!;
+                    if (series is Data.Utf8ViewSeries uv) { using var tmp = uv.ToUtf8StringSeries(); using var r = Compute.StringKernels.Head(tmp, n); var vr = Data.Utf8ViewSeries.FromUtf8Series(r); disposables.Add(vr); return vr; }
                     if (series is Data.Utf8StringSeries utf8) { var result = Compute.StringKernels.Head(utf8, n); disposables.Add(result); return result; }
-                    throw new NotSupportedException("Str.Head requires Utf8StringSeries.");
+                    throw new NotSupportedException("Str.Head requires Utf8StringSeries or Utf8ViewSeries.");
                 }
                 else if (mce.Method.Name == "Str_TailOp")
                 {
                     var series = EvaluateExpression(mce.Arguments[0], df, disposables);
                     int n = (int)((ConstantExpression)mce.Arguments[1]).Value!;
+                    if (series is Data.Utf8ViewSeries uv) { using var tmp = uv.ToUtf8StringSeries(); using var r = Compute.StringKernels.Tail(tmp, n); var vr = Data.Utf8ViewSeries.FromUtf8Series(r); disposables.Add(vr); return vr; }
                     if (series is Data.Utf8StringSeries utf8) { var result = Compute.StringKernels.Tail(utf8, n); disposables.Add(result); return result; }
-                    throw new NotSupportedException("Str.Tail requires Utf8StringSeries.");
+                    throw new NotSupportedException("Str.Tail requires Utf8StringSeries or Utf8ViewSeries.");
                 }
                 else if (mce.Method.Name == "Str_PadStartOp")
                 {
                     var series = EvaluateExpression(mce.Arguments[0], df, disposables);
                     int width = (int)((ConstantExpression)mce.Arguments[1]).Value!;
                     char fillChar = (char)((ConstantExpression)mce.Arguments[2]).Value!;
+                    if (series is Data.Utf8ViewSeries uv) { using var tmp = uv.ToUtf8StringSeries(); using var r = Compute.StringKernels.PadStart(tmp, width, fillChar); var vr = Data.Utf8ViewSeries.FromUtf8Series(r); disposables.Add(vr); return vr; }
                     if (series is Data.Utf8StringSeries utf8) { var result = Compute.StringKernels.PadStart(utf8, width, fillChar); disposables.Add(result); return result; }
-                    throw new NotSupportedException("Str.PadStart requires Utf8StringSeries.");
+                    throw new NotSupportedException("Str.PadStart requires Utf8StringSeries or Utf8ViewSeries.");
                 }
                 else if (mce.Method.Name == "Str_PadEndOp")
                 {
                     var series = EvaluateExpression(mce.Arguments[0], df, disposables);
                     int width = (int)((ConstantExpression)mce.Arguments[1]).Value!;
                     char fillChar = (char)((ConstantExpression)mce.Arguments[2]).Value!;
+                    if (series is Data.Utf8ViewSeries uv) { using var tmp = uv.ToUtf8StringSeries(); using var r = Compute.StringKernels.PadEnd(tmp, width, fillChar); var vr = Data.Utf8ViewSeries.FromUtf8Series(r); disposables.Add(vr); return vr; }
                     if (series is Data.Utf8StringSeries utf8) { var result = Compute.StringKernels.PadEnd(utf8, width, fillChar); disposables.Add(result); return result; }
-                    throw new NotSupportedException("Str.PadEnd requires Utf8StringSeries.");
+                    throw new NotSupportedException("Str.PadEnd requires Utf8StringSeries or Utf8ViewSeries.");
                 }
                 else if (mce.Method.Name == "Str_ToTitlecaseOp")
                 {
                     var series = EvaluateExpression(mce.Arguments[0], df, disposables);
+                    if (series is Data.Utf8ViewSeries uv) { using var tmp = uv.ToUtf8StringSeries(); using var r = Compute.StringKernels.ToTitlecase(tmp); var vr = Data.Utf8ViewSeries.FromUtf8Series(r); disposables.Add(vr); return vr; }
                     if (series is Data.Utf8StringSeries utf8) { var result = Compute.StringKernels.ToTitlecase(utf8); disposables.Add(result); return result; }
-                    throw new NotSupportedException("Str.ToTitlecase requires Utf8StringSeries.");
+                    throw new NotSupportedException("Str.ToTitlecase requires Utf8StringSeries or Utf8ViewSeries.");
                 }
                 else if (mce.Method.Name == "Str_ExtractOp")
                 {
                     var series = EvaluateExpression(mce.Arguments[0], df, disposables);
                     string pattern = (string)((ConstantExpression)mce.Arguments[1]).Value!;
+                    if (series is Data.Utf8ViewSeries uv) { using var tmp = uv.ToUtf8StringSeries(); using var r = Compute.StringKernels.Extract(tmp, pattern); var vr = Data.Utf8ViewSeries.FromUtf8Series(r); disposables.Add(vr); return vr; }
                     if (series is Data.Utf8StringSeries utf8) { var result = Compute.StringKernels.Extract(utf8, pattern); disposables.Add(result); return result; }
-                    throw new NotSupportedException("Str.Extract requires Utf8StringSeries.");
+                    throw new NotSupportedException("Str.Extract requires Utf8StringSeries or Utf8ViewSeries.");
                 }
                 else if (mce.Method.Name == "Str_ReverseOp")
                 {
                     var series = EvaluateExpression(mce.Arguments[0], df, disposables);
+                    if (series is Data.Utf8ViewSeries uv) { using var tmp = uv.ToUtf8StringSeries(); using var r = Compute.StringKernels.Reverse(tmp); var vr = Data.Utf8ViewSeries.FromUtf8Series(r); disposables.Add(vr); return vr; }
                     if (series is Data.Utf8StringSeries utf8) { var result = Compute.StringKernels.Reverse(utf8); disposables.Add(result); return result; }
-                    throw new NotSupportedException("Str.Reverse requires Utf8StringSeries.");
+                    throw new NotSupportedException("Str.Reverse requires Utf8StringSeries or Utf8ViewSeries.");
                 }
                 else if (mce.Method.Name == "Str_ExtractAllOp")
                 {
                     var series = EvaluateExpression(mce.Arguments[0], df, disposables);
                     string pattern = (string)((ConstantExpression)mce.Arguments[1]).Value!;
+                    if (series is Data.Utf8ViewSeries uv) { using var tmp = uv.ToUtf8StringSeries(); var result = Compute.StringKernels.ExtractAll(tmp, pattern); disposables.Add(result); return result; }
                     if (series is Data.Utf8StringSeries utf8) { var result = Compute.StringKernels.ExtractAll(utf8, pattern); disposables.Add(result); return result; }
-                    throw new NotSupportedException("Str.ExtractAll requires Utf8StringSeries.");
+                    throw new NotSupportedException("Str.ExtractAll requires Utf8StringSeries or Utf8ViewSeries.");
                 }
                 else if (mce.Method.Name == "Str_JsonEncodeOp")
                 {
                     var series = EvaluateExpression(mce.Arguments[0], df, disposables);
+                    if (series is Data.Utf8ViewSeries uv) { using var tmp = uv.ToUtf8StringSeries(); using var r = Compute.StringKernels.JsonEncode(tmp); var vr = Data.Utf8ViewSeries.FromUtf8Series(r); disposables.Add(vr); return vr; }
                     if (series is Data.Utf8StringSeries utf8) { var result = Compute.StringKernels.JsonEncode(utf8); disposables.Add(result); return result; }
-                    throw new NotSupportedException("Str.JsonEncode requires Utf8StringSeries.");
+                    throw new NotSupportedException("Str.JsonEncode requires Utf8StringSeries or Utf8ViewSeries.");
                 }
                 else if (mce.Method.Name == "Str_JsonDecodeOp")
                 {
                     var series = EvaluateExpression(mce.Arguments[0], df, disposables);
+                    if (series is Data.Utf8ViewSeries uv) { using var tmp = uv.ToUtf8StringSeries(); var result = Compute.StringKernels.JsonDecode(tmp); disposables.Add(result); return result; }
                     if (series is Data.Utf8StringSeries utf8) { var result = Compute.StringKernels.JsonDecode(utf8); disposables.Add(result); return result; }
-                    throw new NotSupportedException("Str.JsonDecode requires Utf8StringSeries.");
+                    throw new NotSupportedException("Str.JsonDecode requires Utf8StringSeries or Utf8ViewSeries.");
                 }
                 // --- Floor / Ceil / Round ---
                 else if (mce.Method.Name == "FloorOp")

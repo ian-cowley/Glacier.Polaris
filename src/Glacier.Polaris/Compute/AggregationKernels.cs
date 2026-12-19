@@ -43,6 +43,24 @@ namespace Glacier.Polaris.Compute
                 else result.ValidityMask.SetNull(0);
                 return result;
             }
+            if (series is Utf8ViewSeries uvMin)
+            {
+                int bestIdx = -1;
+                var views = uvMin.Views;
+                var bufs = uvMin.DataBuffers;
+                for (int i = 0; i < series.Length; i++)
+                {
+                    if (uvMin.ValidityMask.IsValid(i))
+                    {
+                        if (bestIdx < 0 || StringView16.Compare(in views[i], bufs, in views[bestIdx], bufs) < 0)
+                            bestIdx = i;
+                    }
+                }
+                var result = new Utf8ViewSeries(series.Name + "_min", 1);
+                if (bestIdx >= 0) uvMin.Take(result, bestIdx, 0);
+                else result.ValidityMask.SetNull(0);
+                return result;
+            }
             return new NullSeries(series.Name + "_min", 1);
         }
 
@@ -81,6 +99,24 @@ namespace Glacier.Polaris.Compute
                 }
                 var result = new Float64Series(series.Name + "_max", 1);
                 if (found) result.Memory.Span[0] = max;
+                else result.ValidityMask.SetNull(0);
+                return result;
+            }
+            if (series is Utf8ViewSeries uvMax)
+            {
+                int bestIdx = -1;
+                var views = uvMax.Views;
+                var bufs = uvMax.DataBuffers;
+                for (int i = 0; i < series.Length; i++)
+                {
+                    if (uvMax.ValidityMask.IsValid(i))
+                    {
+                        if (bestIdx < 0 || StringView16.Compare(in views[i], bufs, in views[bestIdx], bufs) > 0)
+                            bestIdx = i;
+                    }
+                }
+                var result = new Utf8ViewSeries(series.Name + "_max", 1);
+                if (bestIdx >= 0) uvMax.Take(result, bestIdx, 0);
                 else result.ValidityMask.SetNull(0);
                 return result;
             }
@@ -351,6 +387,24 @@ namespace Glacier.Polaris.Compute
                     result.ValidityMask.SetNull(0);
                 return result;
             }
+            if (series is Utf8ViewSeries uvArgMin)
+            {
+                int argMin = -1;
+                var views = uvArgMin.Views;
+                var bufs = uvArgMin.DataBuffers;
+                for (int i = 0; i < series.Length; i++)
+                {
+                    if (uvArgMin.ValidityMask.IsValid(i))
+                    {
+                        if (argMin < 0 || StringView16.Compare(in views[i], bufs, in views[argMin], bufs) < 0)
+                            argMin = i;
+                    }
+                }
+                var result = new Int32Series(series.Name + "_arg_min", 1);
+                if (argMin >= 0) result.Memory.Span[0] = argMin;
+                else result.ValidityMask.SetNull(0);
+                return result;
+            }
             return new NullSeries(series.Name + "_arg_min", 1);
         }
 
@@ -398,6 +452,24 @@ namespace Glacier.Polaris.Compute
                     result.Memory.Span[0] = argMax;
                 else
                     result.ValidityMask.SetNull(0);
+                return result;
+            }
+            if (series is Utf8ViewSeries uvArgMax)
+            {
+                int argMax = -1;
+                var views = uvArgMax.Views;
+                var bufs = uvArgMax.DataBuffers;
+                for (int i = 0; i < series.Length; i++)
+                {
+                    if (uvArgMax.ValidityMask.IsValid(i))
+                    {
+                        if (argMax < 0 || StringView16.Compare(in views[i], bufs, in views[argMax], bufs) > 0)
+                            argMax = i;
+                    }
+                }
+                var result = new Int32Series(series.Name + "_arg_max", 1);
+                if (argMax >= 0) result.Memory.Span[0] = argMax;
+                else result.ValidityMask.SetNull(0);
                 return result;
             }
             return new NullSeries(series.Name + "_arg_max", 1);

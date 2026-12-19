@@ -266,7 +266,11 @@ namespace Glacier.Polaris.Compute
                 for (int c = 0; c < _templateCols.Count; c++)
                 {
                     var tmpl = _templateCols[c];
-                    if (tmpl is Utf8StringSeries)
+                    if (tmpl is Utf8ViewSeries)
+                    {
+                        _varLenBuffers[c] = new VarLenColumnBuilder(tmpl.Name, isUtf8: true, _capacity, isUtf8View: true);
+                    }
+                    else if (tmpl is Utf8StringSeries)
                     {
                         _varLenBuffers[c] = new VarLenColumnBuilder(tmpl.Name, isUtf8: true, _capacity);
                     }
@@ -294,6 +298,10 @@ namespace Glacier.Polaris.Compute
                         if (srcCol.ValidityMask.IsNull(srcRow))
                         {
                             varLen.AppendNull();
+                        }
+                        else if (srcCol is Utf8ViewSeries uv)
+                        {
+                            varLen.Append(uv.GetSpan(srcRow));
                         }
                         else if (srcCol is Utf8StringSeries u8)
                         {
@@ -370,14 +378,16 @@ namespace Glacier.Polaris.Compute
         {
             private readonly string _name;
             private readonly bool _isUtf8;
+            private readonly bool _isUtf8View;
             private readonly List<byte> _data = new();
             private readonly List<int> _offsets;
             private readonly List<bool> _nulls;
 
-            public VarLenColumnBuilder(string name, bool isUtf8, int capacity)
+            public VarLenColumnBuilder(string name, bool isUtf8, int capacity, bool isUtf8View = false)
             {
                 _name = name;
                 _isUtf8 = isUtf8;
+                _isUtf8View = isUtf8View;
                 _offsets = new List<int>(capacity + 1) { 0 };
                 _nulls = new List<bool>(capacity);
             }
@@ -405,6 +415,15 @@ namespace Glacier.Polaris.Compute
                 var dataSpan = CollectionsMarshal.AsSpan(_data);
                 var offsetSpan = CollectionsMarshal.AsSpan(_offsets);
 
+                if (_isUtf8View)
+                {
+                    using var tmp = new Utf8StringSeries(_name, rowCount, totalBytes);
+                    if (totalBytes > 0) dataSpan.CopyTo(tmp.DataBytes.Span);
+                    offsetSpan.CopyTo(tmp.Offsets.Span);
+                    for (int i = 0; i < rowCount; i++)
+                        if (_nulls[i]) tmp.ValidityMask.SetNull(i);
+                    return Utf8ViewSeries.FromUtf8Series(tmp);
+                }
                 if (_isUtf8)
                 {
                     var u8 = new Utf8StringSeries(_name, rowCount, totalBytes);
@@ -498,6 +517,15 @@ namespace Glacier.Polaris.Compute
 
                 if (colX is Float32Series f32X && colY is Float32Series f32Y)
                     return f32X.Memory.Span[rowX].CompareTo(f32Y.Memory.Span[rowY]);
+
+                if (colX is Utf8ViewSeries viewX && colY is Utf8ViewSeries viewY)
+                    return StringView16.Compare(in viewX.Views[rowX], viewX.DataBuffers, in viewY.Views[rowY], viewY.DataBuffers);
+
+                if (colX is Utf8ViewSeries viewXMix && colY is Utf8StringSeries strYMix)
+                    return viewXMix.GetSpan(rowX).SequenceCompareTo(strYMix.GetStringSpan(rowY));
+
+                if (colX is Utf8StringSeries strXMix && colY is Utf8ViewSeries viewYMix)
+                    return strXMix.GetStringSpan(rowX).SequenceCompareTo(viewYMix.GetSpan(rowY));
 
                 if (colX is Utf8StringSeries strX && colY is Utf8StringSeries strY)
                     return strX.GetStringSpan(rowX).SequenceCompareTo(strY.GetStringSpan(rowY));
@@ -653,6 +681,7 @@ namespace Glacier.Polaris.Compute
             Time = 17,
             Binary = 18,
             Null = 19,
+            Utf8View = 20,
             FallbackUtf8 = 255
         }
 
@@ -689,6 +718,7 @@ namespace Glacier.Polaris.Compute
 
             private static SpillColumnTag GetTag(ISeries col) => col switch
             {
+                Utf8ViewSeries => SpillColumnTag.Utf8View,
                 Utf8StringSeries => SpillColumnTag.Utf8String,
                 Int32Series => SpillColumnTag.Int32,
                 Int64Series => SpillColumnTag.Int64,
@@ -788,6 +818,38 @@ namespace Glacier.Polaris.Compute
 
                 switch (col)
                 {
+                    case Utf8ViewSeries uv:
+                    {
+                        long totalLen = 0;
+                        var views = uv.Views;
+                        var bufs = uv.DataBuffers;
+                        for (int i = 0; i < chunkRows; i++)
+                        {
+                            if (!uv.ValidityMask.IsNull(rowStart + i))
+                                totalLen += views[rowStart + i].Length;
+                        }
+                        if (totalLen > int.MaxValue)
+                            throw new InvalidDataException($"Utf8View spill column '{uv.Name}' chunk exceeds 2 GiB.");
+                        writer.Write((int)totalLen);
+                        for (int i = 0; i < chunkRows; i++)
+                        {
+                            if (!uv.ValidityMask.IsNull(rowStart + i))
+                            {
+                                var sp = StringView16.ResolveSpan(in views[rowStart + i], bufs);
+                                if (!sp.IsEmpty) writer.Write(sp);
+                            }
+                        }
+                        writer.Write((chunkRows + 1) * sizeof(int));
+                        int cursor = 0;
+                        for (int i = 0; i < chunkRows; i++)
+                        {
+                            writer.Write(cursor);
+                            if (!uv.ValidityMask.IsNull(rowStart + i))
+                                cursor += views[rowStart + i].Length;
+                        }
+                        writer.Write(cursor);
+                        break;
+                    }
                     case Utf8StringSeries u8:
                     {
                         var srcOffsets = u8.Offsets.Span;
@@ -907,6 +969,7 @@ namespace Glacier.Polaris.Compute
 
                         ISeries series = tag switch
                         {
+                            SpillColumnTag.Utf8View => ReadUtf8View(ms, reader, name, length),
                             SpillColumnTag.Utf8String => ReadUtf8(ms, reader, name, length),
                             SpillColumnTag.Binary => ReadBinary(ms, reader, name, length),
                             SpillColumnTag.Int32 => ReadFixed(ms, new Int32Series(name, length), static s => MemoryMarshal.AsBytes(s.Memory.Span)),
@@ -965,6 +1028,12 @@ namespace Glacier.Polaris.Compute
                     series.Dispose();
                     throw;
                 }
+            }
+
+            private static Utf8ViewSeries ReadUtf8View(MemoryStream ms, BinaryReader reader, string name, int length)
+            {
+                using var u8 = ReadUtf8(ms, reader, name, length);
+                return Utf8ViewSeries.FromUtf8Series(u8);
             }
 
             private static Utf8StringSeries ReadUtf8(MemoryStream ms, BinaryReader reader, string name, int length)

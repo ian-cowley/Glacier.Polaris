@@ -150,6 +150,9 @@ internal static class StructKernels
             case BooleanSeries bs:
                 writer.WriteBooleanValue(bs.Memory.Span[rowIndex]);
                 break;
+            case Utf8ViewSeries uv:
+                writer.WriteStringValue(uv.GetSpan(rowIndex));
+                break;
             case Utf8StringSeries u8:
                 writer.WriteStringValue(u8.GetStringSpan(rowIndex));
                 break;

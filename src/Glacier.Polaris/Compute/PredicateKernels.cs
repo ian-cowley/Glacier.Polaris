@@ -87,6 +87,95 @@ namespace Glacier.Polaris.Compute
                 return result;
             }
 
+            if (series is Utf8ViewSeries uv)
+            {
+                var targetViews = new List<StringView16>();
+                var targetBufs = new List<byte[]>();
+                HashSet<string>? largeSet = null;
+                var rawList = new List<string>();
+
+                foreach (var v in values)
+                {
+                    if (v != null)
+                    {
+                        string s = v.ToString()!;
+                        rawList.Add(s);
+                    }
+                }
+
+                if (rawList.Count <= 16)
+                {
+                    foreach (var s in rawList)
+                    {
+                        byte[] bytes = System.Text.Encoding.UTF8.GetBytes(s);
+                        if (bytes.Length <= StringView16.InlineCapacity)
+                        {
+                            targetViews.Add(StringView16.FromInline(bytes));
+                        }
+                        else
+                        {
+                            uint prefix = StringView16.ReadPrefix(bytes);
+                            targetViews.Add(StringView16.FromOutline(bytes.Length, prefix, targetBufs.Count, 0));
+                            targetBufs.Add(bytes);
+                        }
+                    }
+
+                    var tvArr = targetViews.ToArray();
+                    var tbArr = targetBufs.ToArray();
+                    var views = uv.Views;
+                    var bufs = uv.DataBuffers;
+                    for (int i = 0; i < length; i++)
+                    {
+                        if (mask.IsNull(i))
+                        {
+                            resMask.SetNull(i);
+                            continue;
+                        }
+                        bool found = false;
+                        ref readonly var lv = ref views[i];
+                        for (int j = 0; j < tvArr.Length; j++)
+                        {
+                            if (StringView16.Equals(in lv, bufs, in tvArr[j], tbArr))
+                            {
+                                found = true;
+                                break;
+                            }
+                        }
+                        resSpan[i] = found;
+                    }
+                }
+                else
+                {
+                    largeSet = new HashSet<string>(rawList, StringComparer.Ordinal);
+                    var lookup = largeSet.GetAlternateLookup<ReadOnlySpan<char>>();
+                    Span<char> stackChars = stackalloc char[256];
+                    var views = uv.Views;
+                    var bufs = uv.DataBuffers;
+                    for (int i = 0; i < length; i++)
+                    {
+                        if (mask.IsNull(i))
+                        {
+                            resMask.SetNull(i);
+                            continue;
+                        }
+                        ReadOnlySpan<byte> utf8Bytes = StringView16.ResolveSpan(in views[i], bufs);
+                        int maxChars = System.Text.Encoding.UTF8.GetMaxCharCount(utf8Bytes.Length);
+                        char[]? rented = maxChars > stackChars.Length ? System.Buffers.ArrayPool<char>.Shared.Rent(maxChars) : null;
+                        Span<char> charBuf = rented != null ? rented : stackChars;
+                        try
+                        {
+                            int charsWritten = System.Text.Encoding.UTF8.GetChars(utf8Bytes, charBuf);
+                            resSpan[i] = lookup.Contains(charBuf.Slice(0, charsWritten));
+                        }
+                        finally
+                        {
+                            if (rented != null) System.Buffers.ArrayPool<char>.Shared.Return(rented);
+                        }
+                    }
+                }
+                return result;
+            }
+
             if (series is Utf8StringSeries u8)
             {
                 var set = new HashSet<string>(StringComparer.Ordinal);
@@ -151,11 +240,51 @@ namespace Glacier.Polaris.Compute
             var mask = series.ValidityMask;
             var resMask = result.ValidityMask;
 
-            double lowDbl = Convert.ToDouble(lower, System.Globalization.CultureInfo.InvariantCulture);
-            double highDbl = Convert.ToDouble(upper, System.Globalization.CultureInfo.InvariantCulture);
-
             bool incLow = closed.Equals("both", StringComparison.OrdinalIgnoreCase) || closed.Equals("left", StringComparison.OrdinalIgnoreCase);
             bool incHigh = closed.Equals("both", StringComparison.OrdinalIgnoreCase) || closed.Equals("right", StringComparison.OrdinalIgnoreCase);
+
+            if (series is Utf8ViewSeries uvBetween)
+            {
+                if (lower is null || upper is null)
+                {
+                    resMask.SetAllNull();
+                    return result;
+                }
+                if (lower is not string lowStr || upper is not string highStr)
+                {
+                    throw new NotSupportedException($"IsBetween on Utf8ViewSeries requires string bounds, got {lower.GetType().Name} and {upper.GetType().Name}.");
+                }
+                byte[] lowUtf8 = System.Text.Encoding.UTF8.GetBytes(lowStr);
+                byte[] highUtf8 = System.Text.Encoding.UTF8.GetBytes(highStr);
+                StringView16 lowView = lowUtf8.Length <= StringView16.InlineCapacity
+                    ? StringView16.FromInline(lowUtf8)
+                    : StringView16.FromOutline(lowUtf8.Length, StringView16.ReadPrefix(lowUtf8), 0, 0);
+                StringView16 highView = highUtf8.Length <= StringView16.InlineCapacity
+                    ? StringView16.FromInline(highUtf8)
+                    : StringView16.FromOutline(highUtf8.Length, StringView16.ReadPrefix(highUtf8), 1, 0);
+                byte[][] boundBufs = new[] { lowUtf8, highUtf8 };
+                var views = uvBetween.Views;
+                var bufs = uvBetween.DataBuffers;
+                for (int i = 0; i < length; i++)
+                {
+                    if (mask.IsNull(i))
+                    {
+                        resMask.SetNull(i);
+                    }
+                    else
+                    {
+                        int cmpLow = StringView16.Compare(in views[i], bufs, in lowView, boundBufs);
+                        int cmpHigh = StringView16.Compare(in views[i], bufs, in highView, boundBufs);
+                        bool geLow = incLow ? cmpLow >= 0 : cmpLow > 0;
+                        bool leHigh = incHigh ? cmpHigh <= 0 : cmpHigh < 0;
+                        resSpan[i] = geLow && leHigh;
+                    }
+                }
+                return result;
+            }
+
+            double lowDbl = Convert.ToDouble(lower, System.Globalization.CultureInfo.InvariantCulture);
+            double highDbl = Convert.ToDouble(upper, System.Globalization.CultureInfo.InvariantCulture);
 
             if (series is Int32Series i32)
             {

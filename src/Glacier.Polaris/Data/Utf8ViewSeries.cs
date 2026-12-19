@@ -22,7 +22,7 @@ namespace Glacier.Polaris.Data
         public int Length { get; }
 
         private readonly IMemoryOwner<StringView16> _views;
-        private readonly byte[][] _buffers;
+        private byte[][] _buffers;
         private readonly ValidityMask _validityMask;
         private int _disposed;
 
@@ -248,11 +248,161 @@ namespace Glacier.Polaris.Data
             return new Utf8ViewSeries(Name, n, viewsOwner, _buffers, dstMask);
         }
 
+        /// <summary>
+        /// Attaches <paramref name="srcBuffers"/> to this series' immutable chunk list without copying UTF-8 bytes.
+        /// Sets <paramref name="bufferRemap"/> to null when source buffer indices already match identity positions.
+        /// </summary>
+        internal void AttachSourceBuffers(byte[][] srcBuffers, out int[]? bufferRemap)
+        {
+            if (srcBuffers.Length == 0)
+            {
+                bufferRemap = null;
+                return;
+            }
+
+            if (_buffers.Length == 0)
+            {
+                _buffers = (byte[][])srcBuffers.Clone();
+                bufferRemap = null;
+                return;
+            }
+
+            if (ReferenceEquals(_buffers, srcBuffers))
+            {
+                bufferRemap = null;
+                return;
+            }
+
+            if (_buffers.Length >= srcBuffers.Length)
+            {
+                bool allPrefixMatch = true;
+                for (int k = 0; k < srcBuffers.Length; k++)
+                {
+                    if (!ReferenceEquals(_buffers[k], srcBuffers[k]))
+                    {
+                        allPrefixMatch = false;
+                        break;
+                    }
+                }
+                if (allPrefixMatch)
+                {
+                    bufferRemap = null;
+                    return;
+                }
+            }
+
+            var remap = new int[srcBuffers.Length];
+            bool needsRemap = false;
+            var merged = new List<byte[]>(_buffers.Length + srcBuffers.Length);
+            merged.AddRange(_buffers);
+
+            for (int k = 0; k < srcBuffers.Length; k++)
+            {
+                byte[] candidate = srcBuffers[k];
+                int existingIdx = -1;
+                for (int j = 0; j < merged.Count; j++)
+                {
+                    if (ReferenceEquals(merged[j], candidate))
+                    {
+                        existingIdx = j;
+                        break;
+                    }
+                }
+
+                if (existingIdx < 0)
+                {
+                    existingIdx = merged.Count;
+                    merged.Add(candidate);
+                }
+
+                remap[k] = existingIdx;
+                if (existingIdx != k) needsRemap = true;
+            }
+
+            if (merged.Count > _buffers.Length)
+            {
+                _buffers = merged.ToArray();
+            }
+
+            bufferRemap = needsRemap ? remap : null;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static StringView16 RemapView(in StringView16 v, int[]? bufferRemap)
+        {
+            if (bufferRemap == null || v.IsInline) return v;
+            if ((uint)v.BufferIndex >= (uint)bufferRemap.Length)
+                throw new InvalidOperationException($"StringView16 buffer index {v.BufferIndex} is out of range ({bufferRemap.Length}).");
+            return StringView16.FromOutline(v.Length, v.Prefix, bufferRemap[v.BufferIndex], v.Offset);
+        }
+
         public void CopyTo(ISeries target, int offset)
         {
             ObjectDisposedException.ThrowIf(_disposed != 0, this);
+            if (target is Utf8ViewSeries dv)
+            {
+                ObjectDisposedException.ThrowIf(dv._disposed != 0, dv);
+                if (ReferenceEquals(this, dv))
+                    throw new ArgumentException("Cannot CopyTo a Utf8ViewSeries into itself.", nameof(target));
+                if ((uint)offset > (uint)dv.Length || Length > dv.Length - offset)
+                    throw new ArgumentOutOfRangeException(nameof(offset), $"CopyTo slice [{offset}..+{Length}] exceeds target length {dv.Length}.");
+
+                if (Length == 0) return;
+
+                bool anyValidOutline = false;
+                var srcViews = _views.Memory.Span.Slice(0, Length);
+                if (_buffers.Length > 0)
+                {
+                    for (int i = 0; i < Length; i++)
+                    {
+                        if (!_validityMask.IsNull(i) && !srcViews[i].IsInline) { anyValidOutline = true; break; }
+                    }
+                }
+
+                int[]? remap = null;
+                if (anyValidOutline) dv.AttachSourceBuffers(_buffers, out remap);
+                var dstViews = dv._views.Memory.Span.Slice(offset, Length);
+
+                if (remap == null)
+                {
+                    if (!_validityMask.HasNulls)
+                    {
+                        srcViews.CopyTo(dstViews);
+                    }
+                    else
+                    {
+                        for (int i = 0; i < Length; i++)
+                            dstViews[i] = _validityMask.IsNull(i) ? default : srcViews[i];
+                    }
+                }
+                else
+                {
+                    for (int i = 0; i < Length; i++)
+                    {
+                        dstViews[i] = _validityMask.IsNull(i) ? default : RemapView(in srcViews[i], remap);
+                    }
+                }
+
+                if (!_validityMask.HasNulls)
+                {
+                    for (int i = 0; i < Length; i++) dv._validityMask.SetValid(offset + i);
+                }
+                else
+                {
+                    for (int i = 0; i < Length; i++)
+                    {
+                        if (_validityMask.IsNull(i)) dv._validityMask.SetNull(offset + i);
+                        else dv._validityMask.SetValid(offset + i);
+                    }
+                }
+                return;
+            }
+
             if (target is not Utf8StringSeries dst)
                 throw new NotSupportedException($"CopyTo from Utf8ViewSeries to {target.GetType().Name} is not supported.");
+
+            if ((uint)offset > (uint)dst.Length || Length > dst.Length - offset)
+                throw new ArgumentOutOfRangeException(nameof(offset), $"CopyTo slice [{offset}..+{Length}] exceeds target length {dst.Length}.");
 
             var dstOffsets = dst.Offsets.Span;
             var dstData = dst.DataBytes.Span;
@@ -267,6 +417,8 @@ namespace Glacier.Polaris.Data
                 else
                 {
                     var span = StringView16.ResolveSpan(in _views.Memory.Span[i], _buffers);
+                    if (span.Length > dstData.Length - cursor)
+                        throw new InvalidOperationException("Target buffer too small for CopyTo.");
                     span.CopyTo(dstData.Slice(cursor));
                     cursor += span.Length;
                     dst.ValidityMask.SetValid(offset + i);
@@ -278,22 +430,76 @@ namespace Glacier.Polaris.Data
         public void Take(ISeries target, ReadOnlySpan<int> indices)
         {
             ObjectDisposedException.ThrowIf(_disposed != 0, this);
+            if (target is Utf8ViewSeries dv)
+            {
+                ObjectDisposedException.ThrowIf(dv._disposed != 0, dv);
+                if (ReferenceEquals(this, dv))
+                    throw new ArgumentException("Cannot Take from a Utf8ViewSeries into itself.", nameof(target));
+                if (indices.Length > dv.Length)
+                    throw new ArgumentException($"Target length {dv.Length} is smaller than indices length {indices.Length}.", nameof(target));
+
+                if (indices.Length == 0) return;
+
+                var srcViews = _views.Memory.Span;
+                bool anyValidOutline = false;
+                for (int i = 0; i < indices.Length; i++)
+                {
+                    int idx = indices[i];
+                    if (idx == -1) continue;
+                    if ((uint)idx >= (uint)Length)
+                        throw new ArgumentOutOfRangeException(nameof(indices), $"Index {idx} out of range for Utf8ViewSeries length {Length}.");
+                    if (!anyValidOutline && _buffers.Length > 0 && !_validityMask.IsNull(idx) && !srcViews[idx].IsInline)
+                        anyValidOutline = true;
+                }
+
+                int[]? remap = null;
+                if (anyValidOutline) dv.AttachSourceBuffers(_buffers, out remap);
+                var dstViews = dv._views.Memory.Span;
+                var dstMask = dv._validityMask;
+
+                for (int i = 0; i < indices.Length; i++)
+                {
+                    int idx = indices[i];
+                    if (idx == -1 || _validityMask.IsNull(idx))
+                    {
+                        dstMask.SetNull(i);
+                        dstViews[i] = default;
+                    }
+                    else
+                    {
+                        dstViews[i] = RemapView(in srcViews[idx], remap);
+                        dstMask.SetValid(i);
+                    }
+                }
+                return;
+            }
+
             if (target is Utf8StringSeries dst)
             {
                 var dstOffsets = dst.Offsets.Span;
                 var dstData = dst.DataBytes.Span;
+                if (indices.Length >= dstOffsets.Length)
+                    throw new ArgumentException($"Target offsets length {dstOffsets.Length} is too small for indices length {indices.Length}.", nameof(target));
+
                 int cursor = 0;
                 for (int i = 0; i < indices.Length; i++)
                 {
                     dstOffsets[i] = cursor;
                     int idx = indices[i];
-                    if (idx < 0 || _validityMask.IsNull(idx))
+                    if (idx == -1)
+                    {
+                        dst.ValidityMask.SetNull(i);
+                        continue;
+                    }
+                    if ((uint)idx >= (uint)Length)
+                        throw new ArgumentOutOfRangeException(nameof(indices), $"Index {idx} out of range for Utf8ViewSeries length {Length}.");
+                    if (_validityMask.IsNull(idx))
                     {
                         dst.ValidityMask.SetNull(i);
                         continue;
                     }
                     var span = StringView16.ResolveSpan(in _views.Memory.Span[idx], _buffers);
-                    if (cursor + span.Length > dstData.Length)
+                    if (span.Length > dstData.Length - cursor)
                         throw new InvalidOperationException("Target buffer too small for Take.");
                     span.CopyTo(dstData.Slice(cursor));
                     cursor += span.Length;
@@ -309,8 +515,39 @@ namespace Glacier.Polaris.Data
         {
             ObjectDisposedException.ThrowIf(_disposed != 0, this);
             if ((uint)srcIdx >= (uint)Length) throw new ArgumentOutOfRangeException(nameof(srcIdx));
+            if (target is Utf8ViewSeries dv)
+            {
+                ObjectDisposedException.ThrowIf(dv._disposed != 0, dv);
+                if (ReferenceEquals(this, dv))
+                    throw new ArgumentException("Cannot Take from a Utf8ViewSeries into itself.", nameof(target));
+                if ((uint)targetIdx >= (uint)dv.Length)
+                    throw new ArgumentOutOfRangeException(nameof(targetIdx));
+
+                if (_validityMask.IsNull(srcIdx))
+                {
+                    dv._validityMask.SetNull(targetIdx);
+                    dv._views.Memory.Span[targetIdx] = default;
+                    return;
+                }
+
+                ref readonly var srcView = ref _views.Memory.Span[srcIdx];
+                if (srcView.IsInline)
+                {
+                    dv._views.Memory.Span[targetIdx] = srcView;
+                }
+                else
+                {
+                    dv.AttachSourceBuffers(_buffers, out var remap);
+                    dv._views.Memory.Span[targetIdx] = RemapView(in srcView, remap);
+                }
+                dv._validityMask.SetValid(targetIdx);
+                return;
+            }
+
             if (target is Utf8StringSeries dst)
             {
+                if ((uint)targetIdx >= (uint)dst.Length)
+                    throw new ArgumentOutOfRangeException(nameof(targetIdx));
                 var dstOffsets = dst.Offsets.Span;
                 var dstData = dst.DataBytes.Span;
                 int cursor = dstOffsets[dst.Length];
@@ -321,7 +558,7 @@ namespace Glacier.Polaris.Data
                     return;
                 }
                 var span = StringView16.ResolveSpan(in _views.Memory.Span[srcIdx], _buffers);
-                if (cursor + span.Length > dstData.Length)
+                if (span.Length > dstData.Length - cursor)
                     throw new InvalidOperationException("Target buffer too small for Take.");
                 dstOffsets[targetIdx] = cursor;
                 span.CopyTo(dstData.Slice(cursor));

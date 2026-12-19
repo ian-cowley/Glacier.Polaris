@@ -1153,7 +1153,9 @@ namespace Glacier.Polaris.Compute
 
             for (int k = 0; k < leftKeys.Length; k++)
             {
-                if (leftKeys[k].GetType() != rightKeys[k].GetType() || leftKeys[k].DataType != rightKeys[k].DataType)
+                bool bothStrings = (leftKeys[k] is Utf8StringSeries or Utf8ViewSeries) &&
+                                   (rightKeys[k] is Utf8StringSeries or Utf8ViewSeries);
+                if (!bothStrings && (leftKeys[k].GetType() != rightKeys[k].GetType() || leftKeys[k].DataType != rightKeys[k].DataType))
                 {
                     throw new ArgumentException(
                         $"Join key type mismatch at index {k}: left '{leftKeys[k].Name}' is {leftKeys[k].DataType.Name} ({leftKeys[k].GetType().Name}), right '{rightKeys[k].Name}' is {rightKeys[k].DataType.Name} ({rightKeys[k].GetType().Name}).");
@@ -1211,6 +1213,9 @@ namespace Glacier.Polaris.Compute
                         break;
                     case BooleanSeries b:
                         hc.Add(b.Memory.Span[row]);
+                        break;
+                    case Utf8ViewSeries uv:
+                        hc.AddBytes(uv.GetSpan(row));
                         break;
                     case Utf8StringSeries u8:
                         hc.AddBytes(u8.GetStringSpan(row));
@@ -1281,7 +1286,18 @@ namespace Glacier.Polaris.Compute
                     Float64Series lf64 => CanonicalizeDoubleBits(lf64.Memory.Span[leftRow]) == CanonicalizeDoubleBits(((Float64Series)rCol).Memory.Span[rightRow]),
                     Float32Series lf32 => CanonicalizeFloatBits(lf32.Memory.Span[leftRow]) == CanonicalizeFloatBits(((Float32Series)rCol).Memory.Span[rightRow]),
                     BooleanSeries lb => lb.Memory.Span[leftRow] == ((BooleanSeries)rCol).Memory.Span[rightRow],
-                    Utf8StringSeries lu8 => lu8.GetStringSpan(leftRow).SequenceEqual(((Utf8StringSeries)rCol).GetStringSpan(rightRow)),
+                    Utf8ViewSeries luv => rCol switch
+                    {
+                        Utf8ViewSeries ruv => StringView16.Equals(in luv.Views[leftRow], luv.DataBuffers, in ruv.Views[rightRow], ruv.DataBuffers),
+                        Utf8StringSeries ru8 => luv.GetSpan(leftRow).SequenceEqual(ru8.GetStringSpan(rightRow)),
+                        _ => false
+                    },
+                    Utf8StringSeries lu8 => rCol switch
+                    {
+                        Utf8StringSeries ru8 => lu8.GetStringSpan(leftRow).SequenceEqual(ru8.GetStringSpan(rightRow)),
+                        Utf8ViewSeries ruv => lu8.GetStringSpan(leftRow).SequenceEqual(ruv.GetSpan(rightRow)),
+                        _ => false
+                    },
                     BinarySeries lbin => lbin.GetSpan(leftRow).SequenceEqual(((BinarySeries)rCol).GetSpan(rightRow)),
                     DateSeries ldt => ldt.Memory.Span[leftRow] == ((DateSeries)rCol).Memory.Span[rightRow],
                     DatetimeSeries ldtm => ldtm.Memory.Span[leftRow] == ((DatetimeSeries)rCol).Memory.Span[rightRow],
@@ -1321,7 +1337,18 @@ namespace Glacier.Polaris.Compute
             UInt32Series ui32 => ui32.Memory.Span[rowA].CompareTo(((UInt32Series)b).Memory.Span[rowB]),
             UInt64Series ui64 => ui64.Memory.Span[rowA].CompareTo(((UInt64Series)b).Memory.Span[rowB]),
             BooleanSeries bl => bl.Memory.Span[rowA].CompareTo(((BooleanSeries)b).Memory.Span[rowB]),
-            Utf8StringSeries u8 => u8.GetStringSpan(rowA).SequenceCompareTo(((Utf8StringSeries)b).GetStringSpan(rowB)),
+            Utf8ViewSeries uv => b switch
+            {
+                Utf8ViewSeries ruv => StringView16.Compare(in uv.Views[rowA], uv.DataBuffers, in ruv.Views[rowB], ruv.DataBuffers),
+                Utf8StringSeries ru8 => uv.GetSpan(rowA).SequenceCompareTo(ru8.GetStringSpan(rowB)),
+                _ => Comparer<object?>.Default.Compare(uv.Get(rowA), b.Get(rowB))
+            },
+            Utf8StringSeries u8 => b switch
+            {
+                Utf8StringSeries ru8 => u8.GetStringSpan(rowA).SequenceCompareTo(ru8.GetStringSpan(rowB)),
+                Utf8ViewSeries ruv => u8.GetStringSpan(rowA).SequenceCompareTo(ruv.GetSpan(rowB)),
+                _ => Comparer<object?>.Default.Compare(u8.Get(rowA), b.Get(rowB))
+            },
             BinarySeries bin => bin.GetSpan(rowA).SequenceCompareTo(((BinarySeries)b).GetSpan(rowB)),
             _ => Comparer<object?>.Default.Compare(a.Get(rowA), b.Get(rowB))
         };

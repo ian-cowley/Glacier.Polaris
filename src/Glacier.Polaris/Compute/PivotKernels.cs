@@ -10,15 +10,21 @@ namespace Glacier.Polaris.Compute
         public static DataFrame Pivot(DataFrame df, string[] index, string pivot, string values, string agg = "sum")
         {
             var indexCols = index.Select(i => df.GetColumn(i)).ToArray();
-            var pivotCol = df.GetColumn(pivot) as Utf8StringSeries ?? throw new ArgumentException("Pivot must be Utf8String");
+            var pivotRaw = df.GetColumn(pivot);
+            var pivotUv = pivotRaw as Utf8ViewSeries;
+            var pivotU8 = pivotRaw as Utf8StringSeries;
+            if (pivotUv == null && pivotU8 == null)
+                throw new ArgumentException("Pivot must be Utf8String or Utf8View");
             var valueCol = df.GetColumn(values);
 
             // 1. Find unique pivot values
             var uniquePivots = new List<string>();
             var pivotSet = new HashSet<string>();
-            for (int i = 0; i < pivotCol.Length; i++)
+            for (int i = 0; i < pivotRaw.Length; i++)
             {
-                var s = System.Text.Encoding.UTF8.GetString(pivotCol.GetStringSpan(i));
+                var s = pivotUv != null
+                    ? (pivotUv.GetString(i) ?? string.Empty)
+                    : System.Text.Encoding.UTF8.GetString(pivotU8!.GetStringSpan(i));
                 if (pivotSet.Add(s)) uniquePivots.Add(s);
             }
             // Preserve order of appearance (matches Python Polars behavior)
@@ -47,7 +53,9 @@ namespace Glacier.Polaris.Compute
                 var group = groups[rowIdx];
                 foreach (int dataIdx in group)
                 {
-                    var pVal = System.Text.Encoding.UTF8.GetString(pivotCol.GetStringSpan(dataIdx));
+                    var pVal = pivotUv != null
+                        ? (pivotUv.GetString(dataIdx) ?? string.Empty)
+                        : System.Text.Encoding.UTF8.GetString(pivotU8!.GetStringSpan(dataIdx));
                     if (pivotMap.TryGetValue(pVal, out int colIdx))
                     {
                         ApplyAggregation(pivotResultCols[colIdx], rowIdx, valueCol, dataIdx, agg, countTracker, rowIdx, colIdx);

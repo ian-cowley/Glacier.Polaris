@@ -16,6 +16,32 @@ namespace Glacier.Polaris.Compute
             const ulong fnvOffset = 14695981039346656037UL;
             const ulong fnvPrime = 1099511628211UL;
 
+            if (series is Utf8ViewSeries uv)
+            {
+                var views = uv.Views;
+                var bufs = uv.DataBuffers;
+                for (int i = 0; i < len; i++)
+                {
+                    if (uv.ValidityMask.IsNull(i))
+                    {
+                        resultSpan[i] = fnvOffset;
+                    }
+                    else
+                    {
+                        var strSpan = StringView16.ResolveSpan(in views[i], bufs);
+                        ulong hash = fnvOffset;
+                        for (int j = 0; j < strSpan.Length; j++)
+                        {
+                            hash ^= strSpan[j];
+                            hash *= fnvPrime;
+                        }
+                        resultSpan[i] = hash;
+                    }
+                    result.ValidityMask.SetValid(i);
+                }
+                return result;
+            }
+
             if (series is Utf8StringSeries u8)
             {
                 for (int i = 0; i < len; i++)

@@ -4,8 +4,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <!-- NuGet Packaging Properties -->
-    <Version>1.2.8</Version>
-    <PackageReleaseNotes>v1.2.8: Aligned Glacier.Formats 2.0.0 and Glacier.Gpu 2.0.0 dependencies.</PackageReleaseNotes>
+    <Version>1.2.9</Version>
+    <PackageReleaseNotes>v1.2.9: Wired Utf8ViewSeries (StringView16 German Strings) end-to-end across ExecutionEngine, DataFrame, Compute kernels, Sort/ExternalMergeSort, GroupBy, Join, Unique, Hash, Predicate, Conditional, and FillNull with zero-copy descriptor Take/CopyTo.</PackageReleaseNotes>
     <PackageId>Glacier.Polaris</PackageId>
     <Authors>Ian Cowley</Authors>
     <Company>Glacier</Company>

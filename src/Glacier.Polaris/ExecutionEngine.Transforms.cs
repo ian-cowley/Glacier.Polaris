@@ -474,6 +474,21 @@ namespace Glacier.Polaris
                     }
                     slicedColumns.Add(newCol);
                 }
+                else if (col is Utf8ViewSeries uv)
+                {
+                    var newCol = new Utf8ViewSeries(col.Name, n);
+                    if (n > 0)
+                    {
+                        newCol.AttachSourceBuffers(uv.DataBuffers.ToArray(), out _);
+                        uv.Views.Slice(0, n).CopyTo(newCol.ViewsMemory.Span);
+                        if (uv.ValidityMask.HasNulls)
+                        {
+                            for (int idx = 0; idx < n; idx++)
+                                if (uv.ValidityMask.IsNull(idx)) newCol.ValidityMask.SetNull(idx);
+                        }
+                    }
+                    slicedColumns.Add(newCol);
+                }
                 else if (col is Utf8StringSeries utf8)
                 {
                     int byteLen = utf8.Offsets.Span[n];

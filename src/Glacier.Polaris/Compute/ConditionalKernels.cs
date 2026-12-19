@@ -18,6 +18,20 @@ namespace Glacier.Polaris.Compute
                 var condSpan = condBool.Memory.Span;
                 var condMask = condBool.ValidityMask;
 
+                if (thenResult is Utf8ViewSeries tView && otherwiseResult is Utf8ViewSeries oView)
+                {
+                    return SelectStringViews(condSpan, condMask, tView, oView);
+                }
+                if (thenResult is Utf8ViewSeries tViewMix && otherwiseResult is Utf8StringSeries oStrMix)
+                {
+                    using var oAsView = Utf8ViewSeries.FromUtf8Series(oStrMix);
+                    return SelectStringViews(condSpan, condMask, tViewMix, oAsView);
+                }
+                if (thenResult is Utf8StringSeries tStrMix && otherwiseResult is Utf8ViewSeries oViewMix)
+                {
+                    using var tAsView = Utf8ViewSeries.FromUtf8Series(tStrMix);
+                    return SelectStringViews(condSpan, condMask, tAsView, oViewMix);
+                }
                 if (thenResult is Utf8StringSeries tStr && otherwiseResult is Utf8StringSeries oStr)
                 {
                     return SelectStrings(condSpan, condMask, tStr, oStr);
@@ -90,6 +104,60 @@ namespace Glacier.Polaris.Compute
                     resultSpan[i] = otherwiseSpan[i];
                     if (otherwiseMask.IsNull(i)) resultMask.SetNull(i);
                 }
+            }
+        }
+
+        private static ISeries SelectStringViews(
+            ReadOnlySpan<bool> condition,
+            Memory.ValidityMask condMask,
+            Utf8ViewSeries thenView,
+            Utf8ViewSeries otherwiseView)
+        {
+            int length = condition.Length;
+            var result = new Utf8ViewSeries(thenView.Name, length);
+            try
+            {
+                result.AttachSourceBuffers(thenView.DataBuffers.ToArray(), out var thenRemap);
+                result.AttachSourceBuffers(otherwiseView.DataBuffers.ToArray(), out var otherwiseRemap);
+                var tViews = thenView.Views;
+                var oViews = otherwiseView.Views;
+                var dstViews = result.ViewsMemory.Span;
+                var resMask = result.ValidityMask;
+
+                for (int i = 0; i < length; i++)
+                {
+                    bool pickThen = condMask.IsValid(i) && condition[i];
+                    if (pickThen)
+                    {
+                        if (thenView.ValidityMask.IsNull(i))
+                        {
+                            resMask.SetNull(i);
+                            dstViews[i] = default;
+                        }
+                        else
+                        {
+                            dstViews[i] = Utf8ViewSeries.RemapView(in tViews[i], thenRemap);
+                        }
+                    }
+                    else
+                    {
+                        if (otherwiseView.ValidityMask.IsNull(i))
+                        {
+                            resMask.SetNull(i);
+                            dstViews[i] = default;
+                        }
+                        else
+                        {
+                            dstViews[i] = Utf8ViewSeries.RemapView(in oViews[i], otherwiseRemap);
+                        }
+                    }
+                }
+                return result;
+            }
+            catch
+            {
+                result.Dispose();
+                throw;
             }
         }
 

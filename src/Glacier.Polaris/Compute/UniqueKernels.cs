@@ -470,6 +470,9 @@ namespace Glacier.Polaris.Compute
                     case BooleanSeries b:
                         hc.Add(b.Memory.Span[row]);
                         break;
+                    case Utf8ViewSeries uv:
+                        hc.AddBytes(uv.GetSpan(row));
+                        break;
                     case Utf8StringSeries u8:
                         hc.AddBytes(u8.GetStringSpan(row));
                         break;
@@ -565,6 +568,7 @@ namespace Glacier.Polaris.Compute
                     Float64Series f64 => CanonicalizeDoubleBits(f64.Memory.Span[rowA]) == CanonicalizeDoubleBits(f64.Memory.Span[rowB]),
                     Float32Series f32 => CanonicalizeFloatBits(f32.Memory.Span[rowA]) == CanonicalizeFloatBits(f32.Memory.Span[rowB]),
                     BooleanSeries b => b.Memory.Span[rowA] == b.Memory.Span[rowB],
+                    Utf8ViewSeries uv => StringView16.Equals(in uv.Views[rowA], uv.DataBuffers, in uv.Views[rowB], uv.DataBuffers),
                     Utf8StringSeries u8 => u8.GetStringSpan(rowA).SequenceEqual(u8.GetStringSpan(rowB)),
                     BinarySeries bin => bin.GetSpan(rowA).SequenceEqual(bin.GetSpan(rowB)),
                     DateSeries dt => dt.Memory.Span[rowA] == dt.Memory.Span[rowB],
@@ -1121,6 +1125,31 @@ namespace Glacier.Polaris.Compute
                 if (sort) entries.Sort((a, b) => b.Count.CompareTo(a.Count));
 
                 keysCol = Float64Series.FromValues(series.Name, entries.Select(e => e.Key).ToArray());
+                countsCol = new Int32Series("count", entries.Select(e => e.Count).ToArray());
+            }
+            else if (series is Utf8ViewSeries uv)
+            {
+                var dict = new Dictionary<string, int>(StringComparer.Ordinal);
+                int nullCount = 0;
+                for (int i = 0; i < len; i++)
+                {
+                    if (uv.ValidityMask.IsValid(i))
+                    {
+                        string val = uv.GetString(i)!;
+                        dict.TryGetValue(val, out int c);
+                        dict[val] = c + 1;
+                    }
+                    else
+                    {
+                        nullCount++;
+                    }
+                }
+
+                var entries = dict.Select(kvp => (Key: (string?)kvp.Key, Count: kvp.Value)).ToList();
+                if (nullCount > 0) entries.Add((null, nullCount));
+                if (sort) entries.Sort((a, b) => b.Count.CompareTo(a.Count));
+
+                keysCol = Utf8ViewSeries.FromStrings(series.Name, entries.Select(e => e.Key).ToArray());
                 countsCol = new Int32Series("count", entries.Select(e => e.Count).ToArray());
             }
             else if (series is Utf8StringSeries u8)

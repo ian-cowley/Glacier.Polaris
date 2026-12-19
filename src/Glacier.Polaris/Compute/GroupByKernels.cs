@@ -134,6 +134,30 @@ namespace Glacier.Polaris.Compute
                         }
                     }
                 }
+                else if (col is Utf8ViewSeries uv)
+                {
+                    var views = uv.Views;
+                    var bufs = uv.DataBuffers;
+                    fixed (long* pHashes = hashes)
+                    {
+                        long* h = pHashes;
+                        for (int i = 0; i < length; i++)
+                        {
+                            if (hasNulls && !mask.IsValid(i))
+                            {
+                                h[i] = h[i] * 31 + NullHashSentinel;
+                                continue;
+                            }
+                            var s = StringView16.ResolveSpan(in views[i], bufs);
+                            long stringHash = 0;
+                            if (s.Length > 0)
+                            {
+                                foreach (byte b in s) stringHash = (stringHash ^ b) * 16777619;
+                            }
+                            h[i] = h[i] * 31 + stringHash;
+                        }
+                    }
+                }
                 else if (col is Utf8StringSeries u8)
                 {
                     fixed (long* pHashes = hashes)
@@ -206,6 +230,15 @@ namespace Glacier.Polaris.Compute
                         int cmp;
                         if (col is Int32Series i32) cmp = i32.Memory.Span[a].CompareTo(i32.Memory.Span[b]);
                         else if (col is Float64Series f64) cmp = f64.Memory.Span[a].CompareTo(f64.Memory.Span[b]);
+                        else if (col is Utf8ViewSeries uv)
+                        {
+                            bool na = uv.ValidityMask.IsNull(a);
+                            bool nb = uv.ValidityMask.IsNull(b);
+                            if (na && nb) cmp = 0;
+                            else if (na) cmp = 1;
+                            else if (nb) cmp = -1;
+                            else cmp = StringView16.Compare(in uv.Views[a], uv.DataBuffers, in uv.Views[b], uv.DataBuffers);
+                        }
                         else if (col is Utf8StringSeries u8)
                         {
                             cmp = u8.GetStringSpan(a).SequenceCompareTo(u8.GetStringSpan(b));
@@ -250,6 +283,10 @@ namespace Glacier.Polaris.Compute
                 else if (col is Float64Series f64)
                 {
                     if (f64.Memory.Span[r1] != f64.Memory.Span[r2]) return false;
+                }
+                else if (col is Utf8ViewSeries uv)
+                {
+                    if (!StringView16.Equals(in uv.Views[r1], uv.DataBuffers, in uv.Views[r2], uv.DataBuffers)) return false;
                 }
                 else if (col is Utf8StringSeries u8)
                 {

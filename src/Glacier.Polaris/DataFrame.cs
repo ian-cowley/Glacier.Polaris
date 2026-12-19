@@ -286,7 +286,9 @@ namespace Glacier.Polaris
 
                 for (int k = 0; k < leftKeys.Length; k++)
                 {
-                    if (leftKeys[k].GetType() != rightKeys[k].GetType() || leftKeys[k].DataType != rightKeys[k].DataType)
+                    bool bothStrings = (leftKeys[k] is Data.Utf8StringSeries or Data.Utf8ViewSeries) &&
+                                       (rightKeys[k] is Data.Utf8StringSeries or Data.Utf8ViewSeries);
+                    if (!bothStrings && (leftKeys[k].GetType() != rightKeys[k].GetType() || leftKeys[k].DataType != rightKeys[k].DataType))
                     {
                         throw new ArgumentException(
                             $"Join key type mismatch at '{leftOn[k]}' / '{rightOn[k]}': {leftKeys[k].DataType.Name} vs {rightKeys[k].DataType.Name}.");
@@ -468,39 +470,76 @@ namespace Glacier.Polaris
                     }
                     newCols.Add(newCol);
                 }
-                else if (col is Data.Utf8StringSeries)
+                else if (col is Data.Utf8StringSeries or Data.Utf8ViewSeries)
                 {
-                    int totalBytes = results.Sum(df =>
+                    bool anyView = results.Any(df => df.GetColumn(col.Name) is Data.Utf8ViewSeries);
+                    if (!anyView)
                     {
-                        var uc = (Data.Utf8StringSeries)df.GetColumn(col.Name);
-                        return uc.Length > 0 ? uc.Offsets.Span[uc.Length] : 0;
-                    });
-                    var newCol = new Data.Utf8StringSeries(col.Name, totalRows, totalBytes);
-                    int rowOffset = 0;
-                    int byteOffset = 0;
-
-                    var newOffsets = newCol.Offsets.Span;
-                    var newData = newCol.DataBytes.Span;
-
-                    foreach (var df in results)
-                    {
-                        var c = (Data.Utf8StringSeries)df.GetColumn(col.Name);
-                        var cOffsets = c.Offsets.Span;
-                        var cData = c.DataBytes.Span;
-                        int usedBytes = c.Length > 0 ? cOffsets[c.Length] : 0;
-
-                        cData.Slice(0, usedBytes).CopyTo(newData.Slice(byteOffset));
-                        for (int i = 0; i < c.Length; i++)
+                        int totalBytes = results.Sum(df =>
                         {
-                            newOffsets[rowOffset + i] = byteOffset + cOffsets[i];
-                        }
-                        c.ValidityMask.CopyTo(newCol.ValidityMask, rowOffset);
+                            var uc = (Data.Utf8StringSeries)df.GetColumn(col.Name);
+                            return uc.Length > 0 ? uc.Offsets.Span[uc.Length] : 0;
+                        });
+                        var newCol = new Data.Utf8StringSeries(col.Name, totalRows, totalBytes);
+                        int rowOffset = 0;
+                        int byteOffset = 0;
 
-                        rowOffset += c.Length;
-                        byteOffset += usedBytes;
+                        var newOffsets = newCol.Offsets.Span;
+                        var newData = newCol.DataBytes.Span;
+
+                        foreach (var df in results)
+                        {
+                            var c = (Data.Utf8StringSeries)df.GetColumn(col.Name);
+                            var cOffsets = c.Offsets.Span;
+                            var cData = c.DataBytes.Span;
+                            int usedBytes = c.Length > 0 ? cOffsets[c.Length] : 0;
+
+                            cData.Slice(0, usedBytes).CopyTo(newData.Slice(byteOffset));
+                            for (int i = 0; i < c.Length; i++)
+                            {
+                                newOffsets[rowOffset + i] = byteOffset + cOffsets[i];
+                            }
+                            c.ValidityMask.CopyTo(newCol.ValidityMask, rowOffset);
+
+                            rowOffset += c.Length;
+                            byteOffset += usedBytes;
+                        }
+                        newOffsets[totalRows] = byteOffset;
+                        newCols.Add(newCol);
                     }
-                    newOffsets[totalRows] = byteOffset;
-                    newCols.Add(newCol);
+                    else
+                    {
+                        var newCol = new Data.Utf8ViewSeries(col.Name, totalRows);
+                        try
+                        {
+                            int offset = 0;
+                            foreach (var df in results)
+                            {
+                                var chunkCol = df.GetColumn(col.Name);
+                                if (chunkCol is Data.Utf8ViewSeries uvChunk)
+                                {
+                                    uvChunk.CopyTo(newCol, offset);
+                                    offset += uvChunk.Length;
+                                }
+                                else if (chunkCol is Data.Utf8StringSeries u8Chunk)
+                                {
+                                    using var tmpView = Data.Utf8ViewSeries.FromUtf8Series(u8Chunk);
+                                    tmpView.CopyTo(newCol, offset);
+                                    offset += u8Chunk.Length;
+                                }
+                                else
+                                {
+                                    throw new InvalidOperationException($"Incompatible column type {chunkCol.GetType().Name} during DataFrame.Concat for '{col.Name}'.");
+                                }
+                            }
+                            newCols.Add(newCol);
+                        }
+                        catch
+                        {
+                            newCol.Dispose();
+                            throw;
+                        }
+                    }
                 }
                 else if (col is Data.BinarySeries)
                 {
@@ -966,7 +1005,13 @@ namespace Glacier.Polaris
             int ulongCount = (series.Length + 63) / 64;
             size += ulongCount * sizeof(ulong);
 
-            if (series is Data.Utf8StringSeries u8)
+            if (series is Data.Utf8ViewSeries uv)
+            {
+                size += uv.Length * 16L;
+                foreach (var buf in uv.DataBuffers)
+                    size += buf.Length;
+            }
+            else if (series is Data.Utf8StringSeries u8)
             {
                 size += u8.DataBytes.Length;
                 size += (u8.Length + 1) * sizeof(int);
@@ -1072,6 +1117,7 @@ namespace Glacier.Polaris
                     Data.Float32Series => typeof(float),
                     Data.BooleanSeries => typeof(bool),
                     Data.Utf8StringSeries => typeof(string),
+                    Data.Utf8ViewSeries => typeof(string),
                     Data.DecimalSeries => typeof(decimal),
                     Data.Int8Series => typeof(sbyte),
                     Data.Int16Series => typeof(short),

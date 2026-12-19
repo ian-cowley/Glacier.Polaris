@@ -21,7 +21,12 @@ namespace Glacier.Polaris.Compute
             {
                 var col = df.GetColumn(columnNames[i]);
                 bool desc = descending.Length > i && descending[i];
-                if (col.ValidityMask.HasNulls)
+                if (col is Data.Utf8ViewSeries uvCol)
+                {
+                    var comparer = new Utf8ViewIndexComparer(uvCol, desc);
+                    indices = indices.OrderBy(idx => idx, comparer).ToArray();
+                }
+                else if (col.ValidityMask.HasNulls)
                 {
                     indices = desc
                         ? indices.OrderBy(idx => col.ValidityMask.IsNull(idx) ? 1 : 0)
@@ -64,6 +69,33 @@ namespace Glacier.Polaris.Compute
             var result = new int[k];
             Array.Copy(indices, result, k);
             return result;
+        }
+
+        private sealed class Utf8ViewIndexComparer : IComparer<int>
+        {
+            private readonly Data.Utf8ViewSeries _series;
+            private readonly byte[][] _buffers;
+            private readonly bool _descending;
+
+            public Utf8ViewIndexComparer(Data.Utf8ViewSeries series, bool descending)
+            {
+                _series = series;
+                _buffers = series.DataBuffers.ToArray();
+                _descending = descending;
+            }
+
+            public int Compare(int x, int y)
+            {
+                bool nx = _series.ValidityMask.IsNull(x);
+                bool ny = _series.ValidityMask.IsNull(y);
+                if (nx && ny) return 0;
+                if (nx) return 1;  // nulls last
+                if (ny) return -1;
+
+                var views = _series.Views;
+                int cmp = Data.StringView16.Compare(in views[x], _buffers, in views[y], _buffers);
+                return _descending ? -cmp : cmp;
+            }
         }
 
         private class Utf8IndexComparer : IComparer<int>
