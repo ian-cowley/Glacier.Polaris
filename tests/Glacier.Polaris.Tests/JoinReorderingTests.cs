@@ -107,12 +107,15 @@ namespace Glacier.Polaris.Tests
             var optimizer = new QueryOptimizer();
             var reordered = optimizer.Optimize(plan.Plan);
 
-            // Inspect the left spine cardinalities of the reordered tree
+            // With small(2) ⋈ medium(20) ⋈ large(200): leftJoin=min(2,20)=2 <= candidateInner=min(20,200)=20,
+            // so optimizer keeps the smaller left-deep intermediate join (est 2).
+            var topJoin = FindTopJoin(reordered);
+            Assert.NotNull(topJoin);
+            Assert.Equal(JoinType.Inner, (JoinType)((ConstantExpression)topJoin!.Arguments[3]).Value!);
             var cardinalities = ExtractLeftSpineCardinalities(reordered);
-
-            // The left-most relation should have the highest estimated cardinality
-            Assert.True(cardinalities[0] >= cardinalities[1],
-                $"Expected left (outer) cardinality ≥ first right, got {cardinalities[0]} vs {cardinalities[1]}");
+            Assert.Equal(new[] { 2L, 2L, 2L }, cardinalities);
+            Assert.Equal(2L, CardinalityEstimator.Estimate(topJoin.Arguments[0]));
+            Assert.Equal(200L, CardinalityEstimator.Estimate(topJoin.Arguments[1]));
         }
 
         [Fact]
@@ -130,8 +133,9 @@ namespace Glacier.Polaris.Tests
             var optimizer = new QueryOptimizer();
             var reordered = optimizer.Optimize(plan.Plan);
 
-            // Should not throw and should produce a valid plan
-            Assert.NotNull(reordered);
+            // Verify JoinType.Inner is preserved and result cardinality estimate stays optimal (1)
+            Assert.Equal(1L, CardinalityEstimator.Estimate(reordered));
+            Assert.True(reordered is MethodCallExpression mce && (mce.Method.Name == "JoinOp" || mce.Method.Name == "SelectOp"));
         }
 
         [Fact]
@@ -169,7 +173,11 @@ namespace Glacier.Polaris.Tests
             var optimizer = new QueryOptimizer();
             var reordered = optimizer.Optimize(plan.Plan);
 
-            Assert.NotNull(reordered);
+            var topJoin = FindTopJoin(reordered);
+            Assert.NotNull(topJoin);
+            Assert.Equal(JoinType.Inner, (JoinType)((ConstantExpression)topJoin!.Arguments[3]).Value!);
+            Assert.Equal(2L, CardinalityEstimator.Estimate(topJoin.Arguments[0]));
+            Assert.Equal(200L, CardinalityEstimator.Estimate(topJoin.Arguments[1]));
         }
 
         [Fact]
@@ -191,7 +199,14 @@ namespace Glacier.Polaris.Tests
             var optimizer = new QueryOptimizer();
             // Should not throw; mixed-key chain must be left intact
             var reordered = optimizer.Optimize(plan.Plan);
-            Assert.NotNull(reordered);
+            var topJoin = FindTopJoin(reordered);
+            Assert.NotNull(topJoin);
+            static string ExtractKey(MethodCallExpression mce)
+                => ((ConstantExpression)mce.Arguments[2]).Value is string[] arr ? arr[0] : (string)((ConstantExpression)mce.Arguments[2]).Value!;
+            Assert.Equal("fk", ExtractKey(topJoin!));
+            var innerLeft = FindTopJoin(topJoin!.Arguments[0]);
+            Assert.NotNull(innerLeft);
+            Assert.Equal("id", ExtractKey(innerLeft!));
         }
 
         // ── End-to-end correctness tests ─────────────────────────────────────

@@ -412,10 +412,10 @@ namespace Glacier.Polaris.Tests
             var absS = (Float64Series)s.Abs();
             Assert.Equal(5.55, absS.Memory.Span[0], 2);
 
-            // Round
+            // Round (IEEE-754 binary64 Math.Round(-5.55, 1, ToEven) == -5.5 because -5.55 is stored slightly above -5.55)
             var roundS = (Float64Series)s.Round(1);
-            Assert.Equal(-5.6, roundS.Memory.Span[0], 1);
-            Assert.Equal(2.2, roundS.Memory.Span[1], 1);
+            Assert.Equal(Math.Round(-5.55, 1, MidpointRounding.ToEven), roundS.Memory.Span[0], 10);
+            Assert.Equal(2.2, roundS.Memory.Span[1], 10);
 
             // Head and Tail
             var head2 = (Float64Series)s.Head(2);
