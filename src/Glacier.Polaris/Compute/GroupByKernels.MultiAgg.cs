@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Numerics;
 using System.Runtime.CompilerServices;
 using Glacier.Polaris.Data;
 
@@ -27,7 +28,8 @@ namespace Glacier.Polaris.Compute
 
             public LocalMultiAggMap(int initialCapacity = 2048)
             {
-                _capacity = initialCapacity;
+                int clamped = Math.Clamp(initialCapacity, 16, 1 << 30);
+                _capacity = (int)BitOperations.RoundUpToPowerOf2((uint)clamped);
                 _mask = (uint)(_capacity - 1);
                 Table = new MultiAggEntry[_capacity];
                 Order = new int[_capacity];
@@ -113,7 +115,7 @@ namespace Glacier.Polaris.Compute
             private void Grow()
             {
                 int oldCap = _capacity;
-                _capacity *= 2;
+                _capacity = checked(_capacity * 2);
                 _mask = (uint)(_capacity - 1);
                 var newTable = new MultiAggEntry[_capacity];
                 for (int i = 0; i < oldCap; i++)
@@ -133,6 +135,11 @@ namespace Glacier.Polaris.Compute
 
         public static DataFrame GroupByMultiAggF64Fast(Int32Series keys, Float64Series values)
         {
+            ArgumentNullException.ThrowIfNull(keys);
+            ArgumentNullException.ThrowIfNull(values);
+            if (keys.Length != values.Length)
+                throw new ArgumentException("Keys and values must have the same length.", nameof(values));
+
             int rowCount = keys.Length;
             if (rowCount == 0)
             {
@@ -177,7 +184,9 @@ namespace Glacier.Polaris.Compute
                     }
                 }
 
-                var globalMap = new LocalMultiAggMap(Math.Max(2048, localMaps[0]?.OrderCount * 2 ?? 2048));
+                long initEst = (long)(localMaps[0]?.OrderCount ?? 0) * 2L;
+                int initCap = (int)BitOperations.RoundUpToPowerOf2((uint)Math.Clamp(initEst, 2048L, 1L << 28));
+                var globalMap = new LocalMultiAggMap(initCap);
                 for (int c = 0; c < numChunks; c++)
                 {
                     var local = localMaps[c];

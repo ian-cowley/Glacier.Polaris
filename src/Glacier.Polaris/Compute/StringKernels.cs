@@ -187,7 +187,7 @@ namespace Glacier.Polaris.Compute
                 Vector256<byte> vTarget = Vector256.Load(paddedTarget);
                 byte* paddedData = stackalloc byte[32];
 
-                uint validMask = (1u << targetLen) - 1;
+                uint validMask = targetLen == 32 ? uint.MaxValue : (1u << targetLen) - 1u;
 
                 int i = startIdx;
                 for (; i <= endIdx - 4; i += 4)

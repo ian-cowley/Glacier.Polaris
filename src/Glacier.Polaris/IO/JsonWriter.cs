@@ -17,7 +17,15 @@ namespace Glacier.Polaris.IO
             int rowCount = df.RowCount;
             int colCount = df.Columns.Count;
 
-            if (rowCount == 0 && colCount == 0) return;
+            if (rowCount == 0 && colCount == 0)
+            {
+                if (!ndjson)
+                {
+                    writer.WriteStartArray();
+                    writer.WriteEndArray();
+                }
+                return;
+            }
 
             // Prepare column readers
             var readers = new ColumnReader[colCount];
@@ -207,27 +215,10 @@ namespace Glacier.Polaris.IO
                 }
             }
 
-            // For struct fields, write value without property name
+            // For struct fields, write property name and value for all supported dtypes
             private void WriteNestedValue(Utf8JsonWriter writer, int row)
             {
-                if (_series.ValidityMask.IsNull(row))
-                {
-                    writer.WriteNull(_name);
-                    return;
-                }
-
-                if (_i32 != null) writer.WriteNumber(_name, _i32.Memory.Span[row]);
-                else if (_i64 != null) writer.WriteNumber(_name, _i64.Memory.Span[row]);
-                else if (_f64 != null) writer.WriteNumber(_name, _f64.Memory.Span[row]);
-                else if (_utf8 != null) writer.WriteString(_name, Encoding.UTF8.GetString(_utf8.GetStringSpan(row)));
-                else if (_bool != null) writer.WriteBoolean(_name, _bool.Memory.Span[row]);
-                else if (_decimal != null)
-                {
-                    var val = _decimal.GetValue(row);
-                    if (val.HasValue) writer.WriteNumber(_name, val.Value);
-                    else writer.WriteNull(_name);
-                }
-                else writer.WriteNull(_name);
+                WriteValue(writer, row);
             }
 
             private static void WriteObjectValue(Utf8JsonWriter writer, object? value)

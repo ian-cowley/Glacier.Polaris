@@ -86,6 +86,26 @@ namespace Glacier.Polaris.Compute
                     dest.Memory.Span[i] = sum;
                 });
             }
+            else if (aggType == "sum" && source is Int64Series i64)
+            {
+                var dest = (Float64Series)resultCol;
+                System.Threading.Tasks.Parallel.For(0, groupCount, options, i =>
+                {
+                    double sum = 0;
+                    foreach (int idx in groups[i]) sum += i64.Memory.Span[idx];
+                    dest.Memory.Span[i] = sum;
+                });
+            }
+            else if (aggType == "sum")
+            {
+                var dest = (Int32Series)resultCol;
+                System.Threading.Tasks.Parallel.For(0, groupCount, options, i =>
+                {
+                    int sum = 0;
+                    foreach (int idx in groups[i]) sum += (int)GetValueAsDouble(source, idx);
+                    dest.Memory.Span[i] = sum;
+                });
+            }
             else if (aggType == "count")
             {
                 var dest = (Int32Series)resultCol;
@@ -96,13 +116,25 @@ namespace Glacier.Polaris.Compute
             }
             else if (aggType == "min")
             {
+                var isNull = new bool[groupCount];
                 if (resultCol is Int32Series i32Dest && source is Int32Series i32Source)
                 {
                     System.Threading.Tasks.Parallel.For(0, groupCount, options, i =>
                     {
+                        if (groups[i].Count == 0) { isNull[i] = true; return; }
                         int min = int.MaxValue;
                         foreach (int idx in groups[i]) if (i32Source.Memory.Span[idx] < min) min = i32Source.Memory.Span[idx];
                         i32Dest.Memory.Span[i] = min;
+                    });
+                }
+                else if (resultCol is Int64Series i64Dest && source is Int64Series i64Source)
+                {
+                    System.Threading.Tasks.Parallel.For(0, groupCount, options, i =>
+                    {
+                        if (groups[i].Count == 0) { isNull[i] = true; return; }
+                        long min = long.MaxValue;
+                        foreach (int idx in groups[i]) if (i64Source.Memory.Span[idx] < min) min = i64Source.Memory.Span[idx];
+                        i64Dest.Memory.Span[i] = min;
                     });
                 }
                 else
@@ -110,7 +142,8 @@ namespace Glacier.Polaris.Compute
                     var dest = (Float64Series)resultCol;
                     System.Threading.Tasks.Parallel.For(0, groupCount, options, i =>
                     {
-                        double min = double.MaxValue;
+                        if (groups[i].Count == 0) { isNull[i] = true; return; }
+                        double min = double.PositiveInfinity;
                         foreach (int idx in groups[i])
                         {
                             double val = GetValueAsDouble(source, idx);
@@ -119,16 +152,30 @@ namespace Glacier.Polaris.Compute
                         dest.Memory.Span[i] = min;
                     });
                 }
+                for (int i = 0; i < groupCount; i++)
+                    if (isNull[i]) resultCol.ValidityMask.SetNull(i);
             }
             else if (aggType == "max")
             {
+                var isNull = new bool[groupCount];
                 if (resultCol is Int32Series i32Dest && source is Int32Series i32Source)
                 {
                     System.Threading.Tasks.Parallel.For(0, groupCount, options, i =>
                     {
+                        if (groups[i].Count == 0) { isNull[i] = true; return; }
                         int max = int.MinValue;
                         foreach (int idx in groups[i]) if (i32Source.Memory.Span[idx] > max) max = i32Source.Memory.Span[idx];
                         i32Dest.Memory.Span[i] = max;
+                    });
+                }
+                else if (resultCol is Int64Series i64Dest && source is Int64Series i64Source)
+                {
+                    System.Threading.Tasks.Parallel.For(0, groupCount, options, i =>
+                    {
+                        if (groups[i].Count == 0) { isNull[i] = true; return; }
+                        long max = long.MinValue;
+                        foreach (int idx in groups[i]) if (i64Source.Memory.Span[idx] > max) max = i64Source.Memory.Span[idx];
+                        i64Dest.Memory.Span[i] = max;
                     });
                 }
                 else
@@ -136,7 +183,8 @@ namespace Glacier.Polaris.Compute
                     var dest = (Float64Series)resultCol;
                     System.Threading.Tasks.Parallel.For(0, groupCount, options, i =>
                     {
-                        double max = double.MinValue;
+                        if (groups[i].Count == 0) { isNull[i] = true; return; }
+                        double max = double.NegativeInfinity;
                         foreach (int idx in groups[i])
                         {
                             double val = GetValueAsDouble(source, idx);
@@ -145,6 +193,8 @@ namespace Glacier.Polaris.Compute
                         dest.Memory.Span[i] = max;
                     });
                 }
+                for (int i = 0; i < groupCount; i++)
+                    if (isNull[i]) resultCol.ValidityMask.SetNull(i);
             }
             else if (aggType == "mean" || aggType == "avg")
             {
@@ -189,11 +239,40 @@ namespace Glacier.Polaris.Compute
             }
             else if (aggType == "first")
             {
-                var dest = (Float64Series)resultCol;
-                System.Threading.Tasks.Parallel.For(0, groupCount, options, i =>
+                var isNull = new bool[groupCount];
+                if (resultCol is Int32Series i32Dest && source is Int32Series i32Source)
                 {
-                    dest.Memory.Span[i] = groups[i].Count > 0 ? GetValueAsDouble(source, groups[i][0]) : 0;
-                });
+                    System.Threading.Tasks.Parallel.For(0, groupCount, options, i =>
+                    {
+                        if (groups[i].Count > 0)
+                            i32Dest.Memory.Span[i] = i32Source.Memory.Span[groups[i][0]];
+                        else
+                            isNull[i] = true;
+                    });
+                }
+                else if (resultCol is Int64Series i64Dest && source is Int64Series i64Source)
+                {
+                    System.Threading.Tasks.Parallel.For(0, groupCount, options, i =>
+                    {
+                        if (groups[i].Count > 0)
+                            i64Dest.Memory.Span[i] = i64Source.Memory.Span[groups[i][0]];
+                        else
+                            isNull[i] = true;
+                    });
+                }
+                else
+                {
+                    var dest = (Float64Series)resultCol;
+                    System.Threading.Tasks.Parallel.For(0, groupCount, options, i =>
+                    {
+                        if (groups[i].Count > 0)
+                            dest.Memory.Span[i] = GetValueAsDouble(source, groups[i][0]);
+                        else
+                            isNull[i] = true;
+                    });
+                }
+                for (int i = 0; i < groupCount; i++)
+                    if (isNull[i]) resultCol.ValidityMask.SetNull(i);
             }
             else if (aggType == "std")
             {
@@ -394,6 +473,11 @@ namespace Glacier.Polaris.Compute
                     }
                     dest.Memory.Span[i] = anyVal;
                 });
+            }
+            else
+            {
+                resultCol.Dispose();
+                throw new NotSupportedException($"Unknown aggregation type '{aggType}'.");
             }
 
             return resultCol;

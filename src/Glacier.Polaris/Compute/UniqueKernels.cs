@@ -641,14 +641,17 @@ namespace Glacier.Polaris.Compute
             if (series is Int32Series i32 && !i32.ValidityMask.HasNulls)
             {
                 var span = i32.Memory.Span;
-                int cap = Math.Max(16, (int)Math.Min(1 << 24, BitOperations.RoundUpToPowerOf2((uint)Math.Max(16, len * 2))));
+                long initial = Math.Clamp((long)len * 2L, 16L, 1L << 24);
+                int cap = (int)BitOperations.RoundUpToPowerOf2((uint)initial);
                 int mask = cap - 1;
                 int[] entries = new int[cap];
                 ref int entriesRef = ref MemoryMarshal.GetArrayDataReference(entries);
+                int inserted = 0;
 
                 int[] outBuffer = GC.AllocateUninitializedArray<int>(len);
                 int count = 0;
                 bool hasZero = false;
+                HashSet<int>? overflowSet = null;
 
                 for (int i = 0; i < len; i++)
                 {
@@ -663,6 +666,45 @@ namespace Glacier.Polaris.Compute
                         continue;
                     }
 
+                    if (overflowSet != null)
+                    {
+                        if (overflowSet.Add(val)) outBuffer[count++] = val;
+                        continue;
+                    }
+
+                    if (inserted * 10L >= (long)cap * 7L)
+                    {
+                        if (cap <= (1 << 28))
+                        {
+                            int newCap = checked(cap * 2);
+                            int newMask = newCap - 1;
+                            int[] newEntries = new int[newCap];
+                            ref int newRef = ref MemoryMarshal.GetArrayDataReference(newEntries);
+                            for (int j = 0; j < cap; j++)
+                            {
+                                int e = Unsafe.Add(ref entriesRef, j);
+                                if (e == 0) continue;
+                                int np = (int)(((uint)e * 2654435761u) & (uint)newMask);
+                                while (Unsafe.Add(ref newRef, np) != 0) np = (np + 1) & newMask;
+                                Unsafe.Add(ref newRef, np) = e;
+                            }
+                            entries = newEntries;
+                            entriesRef = ref newRef;
+                            cap = newCap;
+                            mask = newMask;
+                        }
+                        else
+                        {
+                            overflowSet = new HashSet<int>(inserted);
+                            for (int j = 0; j < count; j++)
+                            {
+                                if (outBuffer[j] != 0) overflowSet.Add(outBuffer[j]);
+                            }
+                            if (overflowSet.Add(val)) outBuffer[count++] = val;
+                            continue;
+                        }
+                    }
+
                     uint hash = (uint)val * 2654435761u;
                     int pos = (int)(hash & (uint)mask);
 
@@ -673,6 +715,7 @@ namespace Glacier.Polaris.Compute
                         if (entry == 0)
                         {
                             slot = val;
+                            inserted++;
                             outBuffer[count++] = val;
                             break;
                         }
@@ -690,14 +733,17 @@ namespace Glacier.Polaris.Compute
             if (series is Float64Series f64 && !f64.ValidityMask.HasNulls)
             {
                 var span = f64.Memory.Span;
-                int cap = Math.Max(16, (int)Math.Min(1 << 24, BitOperations.RoundUpToPowerOf2((uint)Math.Max(16, len * 2))));
+                long initial = Math.Clamp((long)len * 2L, 16L, 1L << 24);
+                int cap = (int)BitOperations.RoundUpToPowerOf2((uint)initial);
                 int mask = cap - 1;
                 long[] entries = new long[cap];
                 ref long entriesRef = ref MemoryMarshal.GetArrayDataReference(entries);
+                int inserted = 0;
 
                 double[] outBuffer = GC.AllocateUninitializedArray<double>(len);
                 int count = 0;
                 bool hasZero = false;
+                HashSet<long>? overflowSet = null;
 
                 for (int i = 0; i < len; i++)
                 {
@@ -714,6 +760,46 @@ namespace Glacier.Polaris.Compute
                         continue;
                     }
 
+                    if (overflowSet != null)
+                    {
+                        if (overflowSet.Add(bits)) outBuffer[count++] = val;
+                        continue;
+                    }
+
+                    if (inserted * 10L >= (long)cap * 7L)
+                    {
+                        if (cap <= (1 << 28))
+                        {
+                            int newCap = checked(cap * 2);
+                            int newMask = newCap - 1;
+                            long[] newEntries = new long[newCap];
+                            ref long newRef = ref MemoryMarshal.GetArrayDataReference(newEntries);
+                            for (int j = 0; j < cap; j++)
+                            {
+                                long e = Unsafe.Add(ref entriesRef, j);
+                                if (e == 0L) continue;
+                                int np = (int)(((ulong)e * 11400714819323198485ul >> 32) & (uint)newMask);
+                                while (Unsafe.Add(ref newRef, np) != 0L) np = (np + 1) & newMask;
+                                Unsafe.Add(ref newRef, np) = e;
+                            }
+                            entries = newEntries;
+                            entriesRef = ref newRef;
+                            cap = newCap;
+                            mask = newMask;
+                        }
+                        else
+                        {
+                            overflowSet = new HashSet<long>(inserted);
+                            for (int j = 0; j < count; j++)
+                            {
+                                long b = CanonicalizeDoubleBits(outBuffer[j]);
+                                if (b != 0L) overflowSet.Add(b);
+                            }
+                            if (overflowSet.Add(bits)) outBuffer[count++] = val;
+                            continue;
+                        }
+                    }
+
                     ulong hash = (ulong)bits * 11400714819323198485ul;
                     int pos = (int)((hash >> 32) & (uint)mask);
 
@@ -724,6 +810,7 @@ namespace Glacier.Polaris.Compute
                         if (entry == 0L)
                         {
                             slot = bits;
+                            inserted++;
                             outBuffer[count++] = val;
                             break;
                         }

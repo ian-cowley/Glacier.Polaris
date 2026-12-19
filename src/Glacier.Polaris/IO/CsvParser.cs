@@ -7,6 +7,7 @@ namespace Glacier.Polaris.IO
 {
     public static class CsvParser
     {
+        public const int MaxLineLengthBytes = 16 * 1024 * 1024; // 16 MiB safety cap
         public static void ParseRow(ReadOnlySpan<byte> line, IColumnBuilder?[] builders)
         {
             int colIndex = 0;
@@ -118,6 +119,7 @@ namespace Glacier.Polaris.IO
             }
 
             bool inQuotes = false;
+            long scannedBytes = 0;
             SequencePosition pos = buffer.Start;
             while (buffer.TryGet(ref pos, out ReadOnlyMemory<byte> mem, advance: false))
             {
@@ -128,7 +130,17 @@ namespace Glacier.Polaris.IO
                     if (!inQuotes)
                     {
                         int idx = span.Slice(offset).IndexOfAny((byte)'"', (byte)'\n');
-                        if (idx < 0) break;
+                        if (idx < 0)
+                        {
+                            scannedBytes += span.Length - offset;
+                            if (scannedBytes > MaxLineLengthBytes)
+                                throw new InvalidDataException($"CSV line exceeds maximum allowed length of {MaxLineLengthBytes} bytes.");
+                            break;
+                        }
+
+                        scannedBytes += idx + 1;
+                        if (scannedBytes > MaxLineLengthBytes)
+                            throw new InvalidDataException($"CSV line exceeds maximum allowed length of {MaxLineLengthBytes} bytes.");
 
                         offset += idx;
                         if (span[offset] == (byte)'\n')
@@ -145,7 +157,17 @@ namespace Glacier.Polaris.IO
                     else
                     {
                         int idx = span.Slice(offset).IndexOf((byte)'"');
-                        if (idx < 0) break;
+                        if (idx < 0)
+                        {
+                            scannedBytes += span.Length - offset;
+                            if (scannedBytes > MaxLineLengthBytes)
+                                throw new InvalidDataException($"CSV quoted line exceeds maximum allowed length of {MaxLineLengthBytes} bytes.");
+                            break;
+                        }
+
+                        scannedBytes += idx + 1;
+                        if (scannedBytes > MaxLineLengthBytes)
+                            throw new InvalidDataException($"CSV quoted line exceeds maximum allowed length of {MaxLineLengthBytes} bytes.");
 
                         offset += idx + 1;
                         inQuotes = false;

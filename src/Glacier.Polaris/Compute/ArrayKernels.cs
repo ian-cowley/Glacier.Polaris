@@ -6,152 +6,55 @@ namespace Glacier.Polaris.Compute
 {
     public static class ArrayKernels
     {
+        private static void ShiftTyped<T>(Series<T> src, Series<T> dst, long shift) where T : unmanaged
+        {
+            int length = src.Length;
+            var srcSpan = src.Memory.Span;
+            var dstSpan = dst.Memory.Span;
+
+            if (shift >= length || shift <= -length)
+            {
+                dst.ValidityMask.SetAllNull();
+                return;
+            }
+
+            if (shift >= 0)
+            {
+                int s = (int)shift;
+                for (int i = 0; i < s; i++) dst.ValidityMask.SetNull(i);
+                for (int i = s; i < length; i++)
+                {
+                    dstSpan[i] = srcSpan[i - s];
+                    if (!src.ValidityMask.IsValid(i - s))
+                        dst.ValidityMask.SetNull(i);
+                }
+            }
+            else
+            {
+                int s = (int)(-shift);
+                int copyLen = length - s;
+                for (int i = 0; i < copyLen; i++)
+                {
+                    dstSpan[i] = srcSpan[i + s];
+                    if (!src.ValidityMask.IsValid(i + s))
+                        dst.ValidityMask.SetNull(i);
+                }
+                for (int i = copyLen; i < length; i++) dst.ValidityMask.SetNull(i);
+            }
+        }
+
         public static ISeries Shift(ISeries source, int n)
         {
             int length = source.Length;
-            var resultType = source.DataType;
+            long shift = n;
 
-            if (source is Int32Series i32)
-            {
-                var result = new Int32Series(source.Name, length);
-                var srcSpan = i32.Memory.Span;
-                var dstSpan = result.Memory.Span;
-                int limit = n >= 0 ? length - n : length + n;
-                if (n >= 0)
-                {
-                    for (int i = 0; i < n && i < length; i++) result.ValidityMask.SetNull(i);
-                    for (int i = n; i < length; i++)
-                    {
-                        dstSpan[i] = srcSpan[i - n];
-                        if (!i32.ValidityMask.IsValid(i - n))
-                            result.ValidityMask.SetNull(i);
-                    }
-                }
-                else
-                {
-                    int shiftRight = -n;
-                    for (int i = length - shiftRight; i < length; i++) result.ValidityMask.SetNull(i);
-                    for (int i = 0; i < length - shiftRight; i++)
-                    {
-                        dstSpan[i] = srcSpan[i + shiftRight];
-                        if (!i32.ValidityMask.IsValid(i + shiftRight))
-                            result.ValidityMask.SetNull(i);
-                    }
-                }
-                return result;
-            }
-            else if (source is Int64Series i64)
-            {
-                var result = new Int64Series(source.Name, length);
-                var srcSpan = i64.Memory.Span;
-                var dstSpan = result.Memory.Span;
-                int limit = n >= 0 ? length - n : length + n;
-                if (n >= 0)
-                {
-                    for (int i = 0; i < n && i < length; i++) result.ValidityMask.SetNull(i);
-                    for (int i = n; i < length; i++)
-                    {
-                        dstSpan[i] = srcSpan[i - n];
-                        if (!i64.ValidityMask.IsValid(i - n))
-                            result.ValidityMask.SetNull(i);
-                    }
-                }
-                else
-                {
-                    int shiftRight = -n;
-                    for (int i = length - shiftRight; i < length; i++) result.ValidityMask.SetNull(i);
-                    for (int i = 0; i < length - shiftRight; i++)
-                    {
-                        dstSpan[i] = srcSpan[i + shiftRight];
-                        if (!i64.ValidityMask.IsValid(i + shiftRight))
-                            result.ValidityMask.SetNull(i);
-                    }
-                }
-                return result;
-            }
-            else if (source is Float64Series f64)
-            {
-                var result = new Float64Series(source.Name, length);
-                var srcSpan = f64.Memory.Span;
-                var dstSpan = result.Memory.Span;
-                if (n >= 0)
-                {
-                    for (int i = 0; i < n && i < length; i++) result.ValidityMask.SetNull(i);
-                    for (int i = n; i < length; i++)
-                    {
-                        dstSpan[i] = srcSpan[i - n];
-                        if (!f64.ValidityMask.IsValid(i - n))
-                            result.ValidityMask.SetNull(i);
-                    }
-                }
-                else
-                {
-                    int shiftRight = -n;
-                    for (int i = length - shiftRight; i < length; i++) result.ValidityMask.SetNull(i);
-                    for (int i = 0; i < length - shiftRight; i++)
-                    {
-                        dstSpan[i] = srcSpan[i + shiftRight];
-                        if (!f64.ValidityMask.IsValid(i + shiftRight))
-                            result.ValidityMask.SetNull(i);
-                    }
-                }
-                return result;
-            }
-            else if (source is Float32Series f32)
-            {
-                var result = new Float32Series(source.Name, length);
-                var srcSpan = f32.Memory.Span;
-                var dstSpan = result.Memory.Span;
-                if (n >= 0)
-                {
-                    for (int i = 0; i < n && i < length; i++) result.ValidityMask.SetNull(i);
-                    for (int i = n; i < length; i++)
-                    {
-                        dstSpan[i] = srcSpan[i - n];
-                        if (!f32.ValidityMask.IsValid(i - n))
-                            result.ValidityMask.SetNull(i);
-                    }
-                }
-                else
-                {
-                    int shiftRight = -n;
-                    for (int i = length - shiftRight; i < length; i++) result.ValidityMask.SetNull(i);
-                    for (int i = 0; i < length - shiftRight; i++)
-                    {
-                        dstSpan[i] = srcSpan[i + shiftRight];
-                        if (!f32.ValidityMask.IsValid(i + shiftRight))
-                            result.ValidityMask.SetNull(i);
-                    }
-                }
-                return result;
-            }
-            else if (source is Int16Series i16)
-            {
-                var result = new Int16Series(source.Name, length);
-                var srcSpan = i16.Memory.Span;
-                var dstSpan = result.Memory.Span;
-                if (n >= 0) { for (int i = 0; i < n && i < length; i++) result.ValidityMask.SetNull(i); for (int i = n; i < length; i++) { dstSpan[i] = srcSpan[i - n]; if (!i16.ValidityMask.IsValid(i - n)) result.ValidityMask.SetNull(i); } }
-                else { int sr = -n; for (int i = length - sr; i < length; i++) result.ValidityMask.SetNull(i); for (int i = 0; i < length - sr; i++) { dstSpan[i] = srcSpan[i + sr]; if (!i16.ValidityMask.IsValid(i + sr)) result.ValidityMask.SetNull(i); } }
-                return result;
-            }
-            else if (source is UInt32Series u32)
-            {
-                var result = new UInt32Series(source.Name, length);
-                var srcSpan = u32.Memory.Span;
-                var dstSpan = result.Memory.Span;
-                if (n >= 0) { for (int i = 0; i < n && i < length; i++) result.ValidityMask.SetNull(i); for (int i = n; i < length; i++) { dstSpan[i] = srcSpan[i - n]; if (!u32.ValidityMask.IsValid(i - n)) result.ValidityMask.SetNull(i); } }
-                else { int sr = -n; for (int i = length - sr; i < length; i++) result.ValidityMask.SetNull(i); for (int i = 0; i < length - sr; i++) { dstSpan[i] = srcSpan[i + sr]; if (!u32.ValidityMask.IsValid(i + sr)) result.ValidityMask.SetNull(i); } }
-                return result;
-            }
-            else if (source is UInt64Series u64)
-            {
-                var result = new UInt64Series(source.Name, length);
-                var srcSpan = u64.Memory.Span;
-                var dstSpan = result.Memory.Span;
-                if (n >= 0) { for (int i = 0; i < n && i < length; i++) result.ValidityMask.SetNull(i); for (int i = n; i < length; i++) { dstSpan[i] = srcSpan[i - n]; if (!u64.ValidityMask.IsValid(i - n)) result.ValidityMask.SetNull(i); } }
-                else { int sr = -n; for (int i = length - sr; i < length; i++) result.ValidityMask.SetNull(i); for (int i = 0; i < length - sr; i++) { dstSpan[i] = srcSpan[i + sr]; if (!u64.ValidityMask.IsValid(i + sr)) result.ValidityMask.SetNull(i); } }
-                return result;
-            }
+            if (source is Int32Series i32) { var r = new Int32Series(source.Name, length); ShiftTyped(i32, r, shift); return r; }
+            if (source is Int64Series i64) { var r = new Int64Series(source.Name, length); ShiftTyped(i64, r, shift); return r; }
+            if (source is Float64Series f64) { var r = new Float64Series(source.Name, length); ShiftTyped(f64, r, shift); return r; }
+            if (source is Float32Series f32) { var r = new Float32Series(source.Name, length); ShiftTyped(f32, r, shift); return r; }
+            if (source is Int16Series i16) { var r = new Int16Series(source.Name, length); ShiftTyped(i16, r, shift); return r; }
+            if (source is UInt32Series u32) { var r = new UInt32Series(source.Name, length); ShiftTyped(u32, r, shift); return r; }
+            if (source is UInt64Series u64) { var r = new UInt64Series(source.Name, length); ShiftTyped(u64, r, shift); return r; }
             throw new NotSupportedException($"Shift not supported for {source.GetType().Name}");
         }
 
@@ -593,6 +496,34 @@ namespace Glacier.Polaris.Compute
             return ComputeKernels.Take(source, indices);
         }
 
+        private static int BinarySearchLeft<T>(ReadOnlySpan<T> sorted, T value) where T : IComparable<T>
+        {
+            int lo = 0, hi = sorted.Length;
+            while (lo < hi)
+            {
+                int mid = lo + ((hi - lo) >> 1);
+                if (sorted[mid].CompareTo(value) < 0)
+                    lo = mid + 1;
+                else
+                    hi = mid;
+            }
+            return lo;
+        }
+
+        private static int BinarySearchLeftUtf8(Utf8StringSeries sorted, ReadOnlySpan<byte> value)
+        {
+            int lo = 0, hi = sorted.Length;
+            while (lo < hi)
+            {
+                int mid = lo + ((hi - lo) >> 1);
+                if (sorted.GetStringSpan(mid).SequenceCompareTo(value) < 0)
+                    lo = mid + 1;
+                else
+                    hi = mid;
+            }
+            return lo;
+        }
+
         /// <summary>Binary search: for each value in searchValues, find insertion index in sorted source.</summary>
         public static ISeries SearchSorted(ISeries source, ISeries searchValues)
         {
@@ -604,17 +535,13 @@ namespace Glacier.Polaris.Compute
             {
                 var srcSpan = i32.Memory.Span;
                 var resSpan = result.Memory.Span;
-                for (int i = 0; i < searchLen; i++)
+                if (searchValues is Int32Series sv32)
                 {
-                    if (searchValues is Int32Series sv32)
+                    var valSpan = sv32.Memory.Span;
+                    for (int i = 0; i < searchLen; i++)
                     {
-                        int val = sv32.Memory.Span[i];
-                        resSpan[i] = Array.BinarySearch(srcSpan.ToArray(), val);
-                        if (resSpan[i] < 0) resSpan[i] = ~resSpan[i];
-                    }
-                    else
-                    {
-                        resSpan[i] = 0;
+                        if (sv32.ValidityMask.IsNull(i)) { result.ValidityMask.SetNull(i); continue; }
+                        resSpan[i] = BinarySearchLeft(srcSpan, valSpan[i]);
                     }
                 }
             }
@@ -622,17 +549,13 @@ namespace Glacier.Polaris.Compute
             {
                 var srcSpan = f64.Memory.Span;
                 var resSpan = result.Memory.Span;
-                for (int i = 0; i < searchLen; i++)
+                if (searchValues is Float64Series sv64)
                 {
-                    if (searchValues is Float64Series sv64)
+                    var valSpan = sv64.Memory.Span;
+                    for (int i = 0; i < searchLen; i++)
                     {
-                        double val = sv64.Memory.Span[i];
-                        resSpan[i] = Array.BinarySearch(srcSpan.ToArray(), val);
-                        if (resSpan[i] < 0) resSpan[i] = ~resSpan[i];
-                    }
-                    else
-                    {
-                        resSpan[i] = 0;
+                        if (sv64.ValidityMask.IsNull(i)) { result.ValidityMask.SetNull(i); continue; }
+                        resSpan[i] = BinarySearchLeft(srcSpan, valSpan[i]);
                     }
                 }
             }
@@ -640,37 +563,34 @@ namespace Glacier.Polaris.Compute
             {
                 var srcSpan = i64.Memory.Span;
                 var resSpan = result.Memory.Span;
-                for (int i = 0; i < searchLen; i++)
+                if (searchValues is Int64Series sv64)
                 {
-                    if (searchValues is Int64Series sv64)
+                    var valSpan = sv64.Memory.Span;
+                    for (int i = 0; i < searchLen; i++)
                     {
-                        long val = sv64.Memory.Span[i];
-                        resSpan[i] = Array.BinarySearch(srcSpan.ToArray(), val);
-                        if (resSpan[i] < 0) resSpan[i] = ~resSpan[i];
-                    }
-                    else
-                    {
-                        resSpan[i] = 0;
+                        if (sv64.ValidityMask.IsNull(i)) { result.ValidityMask.SetNull(i); continue; }
+                        resSpan[i] = BinarySearchLeft(srcSpan, valSpan[i]);
                     }
                 }
             }
             else if (source is Utf8StringSeries u8)
             {
                 var resSpan = result.Memory.Span;
-                var srcStrings = new string[sourceLen];
-                for (int s = 0; s < sourceLen; s++) srcStrings[s] = u8.GetString(s) ?? "";
-                Array.Sort(srcStrings);
-
-                for (int i = 0; i < searchLen; i++)
+                if (searchValues is Utf8StringSeries svU8)
                 {
-                    string val = searchValues is Utf8StringSeries svU8 ? (svU8.GetString(i) ?? "") : "";
-                    resSpan[i] = Array.BinarySearch(srcStrings, val);
-                    if (resSpan[i] < 0) resSpan[i] = ~resSpan[i];
+                    for (int i = 0; i < searchLen; i++)
+                    {
+                        if (svU8.ValidityMask.IsNull(i)) { result.ValidityMask.SetNull(i); continue; }
+                        resSpan[i] = BinarySearchLeftUtf8(u8, svU8.GetStringSpan(i));
+                    }
+                }
+                else
+                {
+                    for (int i = 0; i < searchLen; i++) resSpan[i] = BinarySearchLeftUtf8(u8, ReadOnlySpan<byte>.Empty);
                 }
             }
             else
             {
-                // Generic approach via Get() — slower but works for any type
                 var resSpan = result.Memory.Span;
                 var srcValues = new IComparable?[sourceLen];
                 for (int s = 0; s < sourceLen; s++) srcValues[s] = (IComparable?)source.Get(s);

@@ -26,7 +26,7 @@ namespace Glacier.Polaris.IO
 
             int rowCount = df.RowCount;
             int colCount = df.Columns.Count;
-            if (rowCount == 0 || colCount == 0) return;
+            if (colCount == 0) return;
 
             var buffer = new ArrayBufferWriter<byte>(65536);
 
@@ -35,7 +35,10 @@ namespace Glacier.Polaris.IO
                 WriteHeaderRow(df, separator, buffer);
             }
 
-            WriteDataRows(df, separator, buffer, fs);
+            if (rowCount > 0)
+            {
+                WriteDataRows(df, separator, buffer, fs);
+            }
             if (buffer.WrittenCount > 0)
             {
                 fs.Write(buffer.WrittenSpan);
@@ -179,20 +182,17 @@ namespace Glacier.Polaris.IO
             }
 
             WriteByte(buffer, (byte)'"');
-            Span<char> ch = stackalloc char[1];
-            for (int i = 0; i < field.Length; i++)
+            foreach (var rune in field.EnumerateRunes())
             {
-                char c = field[i];
-                if (c == '"')
+                if (rune.Value == '"')
                 {
                     WriteByte(buffer, (byte)'"');
                     WriteByte(buffer, (byte)'"');
                 }
                 else
                 {
-                    ch[0] = c;
                     var dst = buffer.GetSpan(4);
-                    int written = Encoding.UTF8.GetBytes(ch, dst);
+                    int written = rune.EncodeToUtf8(dst);
                     buffer.Advance(written);
                 }
             }

@@ -859,43 +859,57 @@ public static unsafe class GpuPolarisAccelerator
 
                 fixed (float* pA = a, pB = b, pD = dest)
                 {
-                    if (CuDriver.MemcpyHtoDAsync(ctx.DIn1, (IntPtr)pA, bytes, ctx.Stream) != 0)
-                        return false;
-                    if (CuDriver.MemcpyHtoDAsync(ctx.DIn2, (IntPtr)pB, bytes, ctx.Stream) != 0)
-                        return false;
+                    bool dmaEnqueued = false;
+                    bool synchronized = false;
+                    try
+                    {
+                        dmaEnqueued = true;
+                        if (CuDriver.MemcpyHtoDAsync(ctx.DIn1, (IntPtr)pA, bytes, ctx.Stream) != 0)
+                            return false;
+                        if (CuDriver.MemcpyHtoDAsync(ctx.DIn2, (IntPtr)pB, bytes, ctx.Stream) != 0)
+                            return false;
 
-                    IntPtr dIn1 = ctx.DIn1;
-                    IntPtr dIn2 = ctx.DIn2;
-                    IntPtr dOut = ctx.DOut;
-                    int count = n;
+                        IntPtr dIn1 = ctx.DIn1;
+                        IntPtr dIn2 = ctx.DIn2;
+                        IntPtr dOut = ctx.DOut;
+                        int count = n;
 
-                    void** kernelParams = stackalloc void*[4];
-                    kernelParams[0] = &dIn1;
-                    kernelParams[1] = &dIn2;
-                    kernelParams[2] = &dOut;
-                    kernelParams[3] = &count;
+                        void** kernelParams = stackalloc void*[4];
+                        kernelParams[0] = &dIn1;
+                        kernelParams[1] = &dIn2;
+                        kernelParams[2] = &dOut;
+                        kernelParams[3] = &count;
 
-                    uint blockSize = 256;
-                    uint itemsPerBlock = blockSize * 4;
-                    uint gridSize = (uint)(((long)n + itemsPerBlock - 1) / itemsPerBlock);
+                        uint blockSize = 256;
+                        uint itemsPerBlock = blockSize * 4;
+                        uint gridSize = (uint)(((long)n + itemsPerBlock - 1) / itemsPerBlock);
 
-                    int launchRes = CuDriver.LaunchKernel(
-                        fn,
-                        gridSize, 1, 1,
-                        blockSize, 1, 1,
-                        0, ctx.Stream,
-                        (IntPtr)kernelParams,
-                        IntPtr.Zero);
+                        int launchRes = CuDriver.LaunchKernel(
+                            fn,
+                            gridSize, 1, 1,
+                            blockSize, 1, 1,
+                            0, ctx.Stream,
+                            (IntPtr)kernelParams,
+                            IntPtr.Zero);
 
-                    if (launchRes != 0) return false;
+                        if (launchRes != 0) return false;
 
-                    if (CuDriver.MemcpyDtoHAsync((IntPtr)pD, ctx.DOut, bytes, ctx.Stream) != 0)
-                        return false;
-                    if (CuDriver.StreamSynchronize(ctx.Stream) != 0)
-                        return false;
+                        if (CuDriver.MemcpyDtoHAsync((IntPtr)pD, ctx.DOut, bytes, ctx.Stream) != 0)
+                            return false;
+                        if (CuDriver.StreamSynchronize(ctx.Stream) != 0)
+                            return false;
 
-                    poison = false;
-                    return true;
+                        synchronized = true;
+                        poison = false;
+                        return true;
+                    }
+                    finally
+                    {
+                        if (dmaEnqueued && !synchronized)
+                        {
+                            _ = CuDriver.StreamSynchronize(ctx.Stream);
+                        }
+                    }
                 }
             }
             finally
@@ -937,47 +951,61 @@ public static unsafe class GpuPolarisAccelerator
 
                 fixed (float* pA = a, pB = b, pC = c, pD = dest)
                 {
-                    if (CuDriver.MemcpyHtoDAsync(ctx.DIn1, (IntPtr)pA, bytes, ctx.Stream) != 0)
-                        return false;
-                    if (CuDriver.MemcpyHtoDAsync(ctx.DIn2, (IntPtr)pB, bytes, ctx.Stream) != 0)
-                        return false;
-                    if (CuDriver.MemcpyHtoDAsync(ctx.DIn3, (IntPtr)pC, bytes, ctx.Stream) != 0)
-                        return false;
+                    bool dmaEnqueued = false;
+                    bool synchronized = false;
+                    try
+                    {
+                        dmaEnqueued = true;
+                        if (CuDriver.MemcpyHtoDAsync(ctx.DIn1, (IntPtr)pA, bytes, ctx.Stream) != 0)
+                            return false;
+                        if (CuDriver.MemcpyHtoDAsync(ctx.DIn2, (IntPtr)pB, bytes, ctx.Stream) != 0)
+                            return false;
+                        if (CuDriver.MemcpyHtoDAsync(ctx.DIn3, (IntPtr)pC, bytes, ctx.Stream) != 0)
+                            return false;
 
-                    IntPtr dIn1 = ctx.DIn1;
-                    IntPtr dIn2 = ctx.DIn2;
-                    IntPtr dIn3 = ctx.DIn3;
-                    IntPtr dOut = ctx.DOut;
-                    int count = n;
+                        IntPtr dIn1 = ctx.DIn1;
+                        IntPtr dIn2 = ctx.DIn2;
+                        IntPtr dIn3 = ctx.DIn3;
+                        IntPtr dOut = ctx.DOut;
+                        int count = n;
 
-                    void** kernelParams = stackalloc void*[5];
-                    kernelParams[0] = &dIn1;
-                    kernelParams[1] = &dIn2;
-                    kernelParams[2] = &dIn3;
-                    kernelParams[3] = &dOut;
-                    kernelParams[4] = &count;
+                        void** kernelParams = stackalloc void*[5];
+                        kernelParams[0] = &dIn1;
+                        kernelParams[1] = &dIn2;
+                        kernelParams[2] = &dIn3;
+                        kernelParams[3] = &dOut;
+                        kernelParams[4] = &count;
 
-                    uint blockSize = 256;
-                    uint itemsPerBlock = blockSize * 4;
-                    uint gridSize = (uint)(((long)n + itemsPerBlock - 1) / itemsPerBlock);
+                        uint blockSize = 256;
+                        uint itemsPerBlock = blockSize * 4;
+                        uint gridSize = (uint)(((long)n + itemsPerBlock - 1) / itemsPerBlock);
 
-                    int launchRes = CuDriver.LaunchKernel(
-                        fn,
-                        gridSize, 1, 1,
-                        blockSize, 1, 1,
-                        0, ctx.Stream,
-                        (IntPtr)kernelParams,
-                        IntPtr.Zero);
+                        int launchRes = CuDriver.LaunchKernel(
+                            fn,
+                            gridSize, 1, 1,
+                            blockSize, 1, 1,
+                            0, ctx.Stream,
+                            (IntPtr)kernelParams,
+                            IntPtr.Zero);
 
-                    if (launchRes != 0) return false;
+                        if (launchRes != 0) return false;
 
-                    if (CuDriver.MemcpyDtoHAsync((IntPtr)pD, ctx.DOut, bytes, ctx.Stream) != 0)
-                        return false;
-                    if (CuDriver.StreamSynchronize(ctx.Stream) != 0)
-                        return false;
+                        if (CuDriver.MemcpyDtoHAsync((IntPtr)pD, ctx.DOut, bytes, ctx.Stream) != 0)
+                            return false;
+                        if (CuDriver.StreamSynchronize(ctx.Stream) != 0)
+                            return false;
 
-                    poison = false;
-                    return true;
+                        synchronized = true;
+                        poison = false;
+                        return true;
+                    }
+                    finally
+                    {
+                        if (dmaEnqueued && !synchronized)
+                        {
+                            _ = CuDriver.StreamSynchronize(ctx.Stream);
+                        }
+                    }
                 }
             }
             finally
@@ -1026,38 +1054,52 @@ public static unsafe class GpuPolarisAccelerator
 
                 fixed (float* pIn = input, pD = dest)
                 {
-                    if (CuDriver.MemcpyHtoDAsync(ctx.DIn1, (IntPtr)pIn, bytes, ctx.Stream) != 0)
-                        return false;
+                    bool dmaEnqueued = false;
+                    bool synchronized = false;
+                    try
+                    {
+                        dmaEnqueued = true;
+                        if (CuDriver.MemcpyHtoDAsync(ctx.DIn1, (IntPtr)pIn, bytes, ctx.Stream) != 0)
+                            return false;
 
-                    IntPtr dIn1 = ctx.DIn1;
-                    IntPtr dOut = ctx.DOut;
-                    int count = n;
+                        IntPtr dIn1 = ctx.DIn1;
+                        IntPtr dOut = ctx.DOut;
+                        int count = n;
 
-                    void** kernelParams = stackalloc void*[3];
-                    kernelParams[0] = &dIn1;
-                    kernelParams[1] = &dOut;
-                    kernelParams[2] = &count;
+                        void** kernelParams = stackalloc void*[3];
+                        kernelParams[0] = &dIn1;
+                        kernelParams[1] = &dOut;
+                        kernelParams[2] = &count;
 
-                    uint blockSize = 256;
-                    uint gridSize = (uint)(((long)n + blockSize - 1) / blockSize);
+                        uint blockSize = 256;
+                        uint gridSize = (uint)(((long)n + blockSize - 1) / blockSize);
 
-                    int launchRes = CuDriver.LaunchKernel(
-                        fn,
-                        gridSize, 1, 1,
-                        blockSize, 1, 1,
-                        0, ctx.Stream,
-                        (IntPtr)kernelParams,
-                        IntPtr.Zero);
+                        int launchRes = CuDriver.LaunchKernel(
+                            fn,
+                            gridSize, 1, 1,
+                            blockSize, 1, 1,
+                            0, ctx.Stream,
+                            (IntPtr)kernelParams,
+                            IntPtr.Zero);
 
-                    if (launchRes != 0) return false;
+                        if (launchRes != 0) return false;
 
-                    if (CuDriver.MemcpyDtoHAsync((IntPtr)pD, ctx.DOut, bytes, ctx.Stream) != 0)
-                        return false;
-                    if (CuDriver.StreamSynchronize(ctx.Stream) != 0)
-                        return false;
+                        if (CuDriver.MemcpyDtoHAsync((IntPtr)pD, ctx.DOut, bytes, ctx.Stream) != 0)
+                            return false;
+                        if (CuDriver.StreamSynchronize(ctx.Stream) != 0)
+                            return false;
 
-                    poison = false;
-                    return true;
+                        synchronized = true;
+                        poison = false;
+                        return true;
+                    }
+                    finally
+                    {
+                        if (dmaEnqueued && !synchronized)
+                        {
+                            _ = CuDriver.StreamSynchronize(ctx.Stream);
+                        }
+                    }
                 }
             }
             finally
@@ -1106,37 +1148,51 @@ public static unsafe class GpuPolarisAccelerator
 
                 fixed (float* pIn = input, pSums = blockSums)
                 {
-                    if (CuDriver.MemcpyHtoDAsync(ctx.DIn1, (IntPtr)pIn, bytesIn, ctx.Stream) != 0)
-                        return false;
+                    bool dmaEnqueued = false;
+                    bool synchronized = false;
+                    try
+                    {
+                        dmaEnqueued = true;
+                        if (CuDriver.MemcpyHtoDAsync(ctx.DIn1, (IntPtr)pIn, bytesIn, ctx.Stream) != 0)
+                            return false;
 
-                    IntPtr dIn1 = ctx.DIn1;
-                    IntPtr dOut = ctx.DOut;
-                    int count = n;
+                        IntPtr dIn1 = ctx.DIn1;
+                        IntPtr dOut = ctx.DOut;
+                        int count = n;
 
-                    void** kernelParams = stackalloc void*[3];
-                    kernelParams[0] = &dIn1;
-                    kernelParams[1] = &dOut;
-                    kernelParams[2] = &count;
+                        void** kernelParams = stackalloc void*[3];
+                        kernelParams[0] = &dIn1;
+                        kernelParams[1] = &dOut;
+                        kernelParams[2] = &count;
 
-                    uint sharedMemBytes = blockSize * (uint)sizeof(float);
-                    int launchRes = CuDriver.LaunchKernel(
-                        s_fnSum,
-                        gridSize, 1, 1,
-                        blockSize, 1, 1,
-                        sharedMemBytes, ctx.Stream,
-                        (IntPtr)kernelParams,
-                        IntPtr.Zero);
+                        uint sharedMemBytes = blockSize * (uint)sizeof(float);
+                        int launchRes = CuDriver.LaunchKernel(
+                            s_fnSum,
+                            gridSize, 1, 1,
+                            blockSize, 1, 1,
+                            sharedMemBytes, ctx.Stream,
+                            (IntPtr)kernelParams,
+                            IntPtr.Zero);
 
-                    if (launchRes != 0) return false;
+                        if (launchRes != 0) return false;
 
-                    if (CuDriver.MemcpyDtoHAsync((IntPtr)pSums, ctx.DOut, bytesOut, ctx.Stream) != 0)
-                        return false;
-                    if (CuDriver.StreamSynchronize(ctx.Stream) != 0)
-                        return false;
+                        if (CuDriver.MemcpyDtoHAsync((IntPtr)pSums, ctx.DOut, bytesOut, ctx.Stream) != 0)
+                            return false;
+                        if (CuDriver.StreamSynchronize(ctx.Stream) != 0)
+                            return false;
 
-                    for (int i = 0; i < gridCount; i++) total += blockSums[i];
-                    poison = false;
-                    return true;
+                        synchronized = true;
+                        for (int i = 0; i < gridCount; i++) total += blockSums[i];
+                        poison = false;
+                        return true;
+                    }
+                    finally
+                    {
+                        if (dmaEnqueued && !synchronized)
+                        {
+                            _ = CuDriver.StreamSynchronize(ctx.Stream);
+                        }
+                    }
                 }
             }
             finally

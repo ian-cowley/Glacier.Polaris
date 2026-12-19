@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Numerics;
 using System.Runtime.CompilerServices;
 using Glacier.Polaris.Data;
 
@@ -17,7 +18,16 @@ namespace Glacier.Polaris.Compute
         /// </summary>
         public static DataFrame GroupBySumF64(Int32Series keys, Float64Series values)
         {
+            ArgumentNullException.ThrowIfNull(keys);
+            ArgumentNullException.ThrowIfNull(values);
+            if (keys.Length != values.Length)
+                throw new ArgumentException("Keys and values must have the same length.", nameof(values));
+
             int rowCount = keys.Length;
+            if (rowCount == 0)
+            {
+                return new DataFrame(new ISeries[] { new Int32Series("key", 0), new Float64Series("a_sum", 0) });
+            }
 
             var indices = SortKernels.ArgSort(keys.Memory.Span);
             var uniqueKeys = new List<int>();
@@ -73,7 +83,8 @@ namespace Glacier.Polaris.Compute
 
             public LocalSumInt32Map(int initialCapacity = 2048)
             {
-                _capacity = initialCapacity;
+                int clamped = Math.Clamp(initialCapacity, 16, 1 << 30);
+                _capacity = (int)BitOperations.RoundUpToPowerOf2((uint)clamped);
                 _mask = (uint)(_capacity - 1);
                 Table = new SumInt32Entry[_capacity];
                 Order = new int[_capacity];
@@ -147,7 +158,7 @@ namespace Glacier.Polaris.Compute
             private void Grow()
             {
                 int oldCap = _capacity;
-                _capacity *= 2;
+                _capacity = checked(_capacity * 2);
                 _mask = (uint)(_capacity - 1);
                 var newTable = new SumInt32Entry[_capacity];
                 for (int i = 0; i < oldCap; i++)
@@ -183,7 +194,8 @@ namespace Glacier.Polaris.Compute
 
             public LocalMeanF64Map(int initialCapacity = 2048)
             {
-                _capacity = initialCapacity;
+                int clamped = Math.Clamp(initialCapacity, 16, 1 << 30);
+                _capacity = (int)BitOperations.RoundUpToPowerOf2((uint)clamped);
                 _mask = (uint)(_capacity - 1);
                 Table = new MeanF64Entry[_capacity];
                 Order = new int[_capacity];
@@ -261,7 +273,7 @@ namespace Glacier.Polaris.Compute
             private void Grow()
             {
                 int oldCap = _capacity;
-                _capacity *= 2;
+                _capacity = checked(_capacity * 2);
                 _mask = (uint)(_capacity - 1);
                 var newTable = new MeanF64Entry[_capacity];
                 for (int i = 0; i < oldCap; i++)
@@ -281,6 +293,11 @@ namespace Glacier.Polaris.Compute
 
         public static DataFrame GroupBySumInt32Fast(Int32Series keys, Int32Series values)
         {
+            ArgumentNullException.ThrowIfNull(keys);
+            ArgumentNullException.ThrowIfNull(values);
+            if (keys.Length != values.Length)
+                throw new ArgumentException("Keys and values must have the same length.", nameof(values));
+
             int rowCount = keys.Length;
             if (rowCount == 0)
             {
@@ -318,7 +335,9 @@ namespace Glacier.Polaris.Compute
                     }
                 }
 
-                var globalMap = new LocalSumInt32Map(Math.Max(2048, localMaps[0]?.OrderCount * 2 ?? 2048));
+                long initEst = (long)(localMaps[0]?.OrderCount ?? 0) * 2L;
+                int initCap = (int)BitOperations.RoundUpToPowerOf2((uint)Math.Clamp(initEst, 2048L, 1L << 28));
+                var globalMap = new LocalSumInt32Map(initCap);
                 for (int c = 0; c < numChunks; c++)
                 {
                     var local = localMaps[c];
@@ -364,6 +383,11 @@ namespace Glacier.Polaris.Compute
 
         public static DataFrame GroupByMeanF64Fast(Int32Series keys, Float64Series values)
         {
+            ArgumentNullException.ThrowIfNull(keys);
+            ArgumentNullException.ThrowIfNull(values);
+            if (keys.Length != values.Length)
+                throw new ArgumentException("Keys and values must have the same length.", nameof(values));
+
             int rowCount = keys.Length;
             if (rowCount == 0)
             {
@@ -401,7 +425,9 @@ namespace Glacier.Polaris.Compute
                     }
                 }
 
-                var globalMap = new LocalMeanF64Map(Math.Max(2048, localMaps[0]?.OrderCount * 2 ?? 2048));
+                long initEst = (long)(localMaps[0]?.OrderCount ?? 0) * 2L;
+                int initCap = (int)BitOperations.RoundUpToPowerOf2((uint)Math.Clamp(initEst, 2048L, 1L << 28));
+                var globalMap = new LocalMeanF64Map(initCap);
                 for (int c = 0; c < numChunks; c++)
                 {
                     var local = localMaps[c];

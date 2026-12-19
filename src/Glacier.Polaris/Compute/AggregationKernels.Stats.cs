@@ -594,6 +594,9 @@ namespace Glacier.Polaris.Compute
 
         public static ISeries Quantile(ISeries series, double quantile)
         {
+            if (double.IsNaN(quantile) || quantile < 0.0 || quantile > 1.0)
+                throw new ArgumentOutOfRangeException(nameof(quantile), "Quantile must be between 0.0 and 1.0 inclusive.");
+
             if (series is Int32Series i32)
             {
                 var list = new System.Collections.Generic.List<int>();
@@ -608,7 +611,7 @@ namespace Glacier.Polaris.Compute
                 double idx = (list.Count - 1) * quantile;
                 int lower = (int)Math.Floor(idx);
                 int upper = (int)Math.Ceiling(idx);
-                double val = list[lower] + (list[upper] - list[lower]) * (idx - lower);
+                double val = list[lower] + ((double)list[upper] - (double)list[lower]) * (idx - lower);
                 var result = new Float64Series(series.Name + "_quantile", 1);
                 result.Memory.Span[0] = val;
                 return result;

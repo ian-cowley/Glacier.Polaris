@@ -118,6 +118,12 @@ namespace Glacier.Polaris.Data
             ObjectDisposedException.ThrowIf(_disposed != 0, this);
             if (target is Series<T> other)
             {
+                for (int i = 0; i < indices.Length; i++)
+                {
+                    int idx = indices[i];
+                    if (idx < -1 || idx >= Length)
+                        throw new ArgumentOutOfRangeException(nameof(indices), $"Take index {idx} is out of range for series length {Length}.");
+                }
                 Compute.ComputeKernels.TakeWithNulls<T>(Memory.Span, indices, other.Memory.Span, other.ValidityMask);
                 for (int i = 0; i < indices.Length; i++)
                 {

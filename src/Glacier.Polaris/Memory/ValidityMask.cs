@@ -351,6 +351,7 @@ namespace Glacier.Polaris.Memory
         /// </summary>
         public int GetNextNull(int startIndex)
         {
+            if (startIndex < 0) startIndex = 0;
             if (startIndex >= Length) return -1;
             int wordIndex = startIndex / 64;
             int bitIndex = startIndex % 64;
