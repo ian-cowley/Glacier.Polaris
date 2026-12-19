@@ -108,36 +108,33 @@ namespace Glacier.Polaris
         private ISeries Broadcast(ISeries series, int length)
         {
             if (series.Length == length) return series;
+            bool isScalarNull = series.Length == 1 && !series.ValidityMask.IsValid(0);
             if (series is Data.Int32Series i32)
             {
-                var val = i32.Memory.Span[0];
                 var result = new Data.Int32Series(series.Name, length);
-                result.Memory.Span.Fill(val);
-                result.ValidityMask.CopyFrom(series.ValidityMask);
+                if (isScalarNull) result.ValidityMask.SetAllNull();
+                else result.Memory.Span.Fill(i32.Memory.Span[0]);
                 return result;
             }
             if (series is Data.Float64Series f64)
             {
-                var val = f64.Memory.Span[0];
                 var result = new Data.Float64Series(series.Name, length);
-                result.Memory.Span.Fill(val);
-                result.ValidityMask.CopyFrom(series.ValidityMask);
+                if (isScalarNull) result.ValidityMask.SetAllNull();
+                else result.Memory.Span.Fill(f64.Memory.Span[0]);
                 return result;
             }
             if (series is Data.Int64Series i64)
             {
-                var val = i64.Memory.Span[0];
                 var result = new Data.Int64Series(series.Name, length);
-                result.Memory.Span.Fill(val);
-                result.ValidityMask.CopyFrom(series.ValidityMask);
+                if (isScalarNull) result.ValidityMask.SetAllNull();
+                else result.Memory.Span.Fill(i64.Memory.Span[0]);
                 return result;
             }
             if (series is Data.BooleanSeries bs)
             {
-                var val = bs.Memory.Span[0];
                 var result = new Data.BooleanSeries(series.Name, length);
-                result.Memory.Span.Fill(val);
-                result.ValidityMask.CopyFrom(series.ValidityMask);
+                if (isScalarNull) result.ValidityMask.SetAllNull();
+                else result.Memory.Span.Fill(bs.Memory.Span[0]);
                 return result;
             }
             return series;
@@ -147,32 +144,40 @@ namespace Glacier.Polaris
         {
             if (series.Length == length) return series;
             if (length <= 0) return series;
+            bool isScalarNull = series.Length == 1 && !series.ValidityMask.IsValid(0);
             if (series is Data.Int32Series i32)
             {
-                var val = i32.Memory.Span[0];
                 var result = new Data.Int32Series(series.Name, length);
-                for (int i = 0; i < length; i++) result.Memory.Span[i] = val;
+                if (isScalarNull) result.ValidityMask.SetAllNull();
+                else result.Memory.Span.Fill(i32.Memory.Span[0]);
                 return result;
             }
             if (series is Data.Float64Series f64)
             {
-                var val = f64.Memory.Span[0];
                 var result = new Data.Float64Series(series.Name, length);
-                for (int i = 0; i < length; i++) result.Memory.Span[i] = val;
+                if (isScalarNull) result.ValidityMask.SetAllNull();
+                else result.Memory.Span.Fill(f64.Memory.Span[0]);
                 return result;
             }
             if (series is Data.Int64Series i64)
             {
-                var val = i64.Memory.Span[0];
                 var result = new Data.Int64Series(series.Name, length);
-                for (int i = 0; i < length; i++) result.Memory.Span[i] = val;
+                if (isScalarNull) result.ValidityMask.SetAllNull();
+                else result.Memory.Span.Fill(i64.Memory.Span[0]);
                 return result;
             }
             if (series is Data.BooleanSeries bs)
             {
-                var val = bs.Memory.Span[0];
                 var result = new Data.BooleanSeries(series.Name, length);
-                for (int i = 0; i < length; i++) result.Memory.Span[i] = val;
+                if (isScalarNull) result.ValidityMask.SetAllNull();
+                else result.Memory.Span.Fill(bs.Memory.Span[0]);
+                return result;
+            }
+            if (series is Data.DecimalSeries dec)
+            {
+                var result = new Data.DecimalSeries(series.Name, length);
+                if (isScalarNull) result.ValidityMask.SetAllNull();
+                else result.Memory.Span.Fill(dec.Memory.Span[0]);
                 return result;
             }
             return series;
@@ -180,11 +185,34 @@ namespace Glacier.Polaris
 
         private ISeries DispatchArithmetic(ISeries left, ISeries right, ExpressionType type)
         {
-            // Broadcast scalars to match vector length
-            if (left.Length == 1 && right.Length > 1)
-                left = BroadcastScalar(left, right.Length);
-            else if (right.Length == 1 && left.Length > 1)
-                right = BroadcastScalar(right, left.Length);
+            ISeries? tempLeft = null;
+            ISeries? tempRight = null;
+            try
+            {
+                // Broadcast scalars to match vector length
+                if (left.Length == 1 && right.Length > 1)
+                {
+                    var b = BroadcastScalar(left, right.Length);
+                    if (!ReferenceEquals(b, left)) tempLeft = b;
+                    left = b;
+                }
+                else if (right.Length == 1 && left.Length > 1)
+                {
+                    var b = BroadcastScalar(right, left.Length);
+                    if (!ReferenceEquals(b, right)) tempRight = b;
+                    right = b;
+                }
+                return DispatchArithmeticCore(left, right, type);
+            }
+            finally
+            {
+                tempLeft?.Dispose();
+                tempRight?.Dispose();
+            }
+        }
+
+        private ISeries DispatchArithmeticCore(ISeries left, ISeries right, ExpressionType type)
+        {
 
             // Boolean (And/Or) using Kleene 3-valued logic (false & NULL -> false; true | NULL -> true)
             if (left is Data.BooleanSeries lBool && right is Data.BooleanSeries rBool)
@@ -251,6 +279,23 @@ namespace Glacier.Polaris
                 if (type == ExpressionType.Add) Compute.ArithmeticKernels.Add<int>(l32.Memory.Span, r32.Memory.Span, res.Memory.Span);
                 else if (type == ExpressionType.Subtract) Compute.ArithmeticKernels.Subtract<int>(l32.Memory.Span, r32.Memory.Span, res.Memory.Span);
                 else if (type == ExpressionType.Multiply) Compute.ArithmeticKernels.Multiply<int>(l32.Memory.Span, r32.Memory.Span, res.Memory.Span);
+                else if (type == ExpressionType.Modulo)
+                {
+                    var lSpan = l32.Memory.Span;
+                    var rSpan = r32.Memory.Span;
+                    var resSpan = res.Memory.Span;
+                    for (int i = 0; i < l32.Length; i++)
+                    {
+                        int d = rSpan[i];
+                        if (!r32.ValidityMask.IsValid(i) || d == 0) res.ValidityMask.SetNull(i);
+                        else resSpan[i] = (lSpan[i] == int.MinValue && d == -1) ? 0 : lSpan[i] % d;
+                    }
+                }
+                else
+                {
+                    res.Dispose();
+                    throw new NotSupportedException($"Int32Series does not support operation {type}.");
+                }
                 return res;
             }
             if (left is Data.Float64Series lF64 && right is Data.Float64Series rF64)
@@ -260,6 +305,22 @@ namespace Glacier.Polaris
                 else if (type == ExpressionType.Subtract) Compute.ArithmeticKernels.Subtract<double>(lF64.Memory.Span, rF64.Memory.Span, res.Memory.Span);
                 else if (type == ExpressionType.Multiply) Compute.ArithmeticKernels.Multiply<double>(lF64.Memory.Span, rF64.Memory.Span, res.Memory.Span);
                 else if (type == ExpressionType.Divide) Compute.ArithmeticKernels.Divide<double>(lF64.Memory.Span, rF64.Memory.Span, res.Memory.Span);
+                else if (type == ExpressionType.Modulo)
+                {
+                    var lSpan = lF64.Memory.Span;
+                    var rSpan = rF64.Memory.Span;
+                    var resSpan = res.Memory.Span;
+                    for (int i = 0; i < lF64.Length; i++)
+                    {
+                        if (!lF64.ValidityMask.IsValid(i) || !rF64.ValidityMask.IsValid(i)) res.ValidityMask.SetNull(i);
+                        else resSpan[i] = lSpan[i] % rSpan[i];
+                    }
+                }
+                else
+                {
+                    res.Dispose();
+                    throw new NotSupportedException($"Float64Series does not support operation {type}.");
+                }
                 return res;
             }
 
@@ -282,6 +343,25 @@ namespace Glacier.Polaris
                             resSpan[i] = lSpan[i] / rSpan[i];
                     }
                 }
+                else if (type == ExpressionType.Modulo)
+                {
+                    var lSpan = l64.Memory.Span;
+                    var rSpan = r64.Memory.Span;
+                    var resSpan = res.Memory.Span;
+                    for (int i = 0; i < l64.Length; i++)
+                    {
+                        long d = rSpan[i];
+                        if (!r64.ValidityMask.IsValid(i) || d == 0)
+                            res.ValidityMask.SetNull(i);
+                        else
+                            resSpan[i] = (lSpan[i] == long.MinValue && d == -1) ? 0L : lSpan[i] % d;
+                    }
+                }
+                else
+                {
+                    res.Dispose();
+                    throw new NotSupportedException($"Int64Series does not support operation {type}.");
+                }
                 return res;
             }
 
@@ -301,6 +381,16 @@ namespace Glacier.Polaris
                         else res.Memory.Span[i] = lI8.Memory.Span[i] / d;
                     }
                 }
+                else if (type == ExpressionType.Modulo)
+                {
+                    for (int i = 0; i < lI8.Length; i++)
+                    {
+                        sbyte d = rI8.Memory.Span[i];
+                        if (!rI8.ValidityMask.IsValid(i) || d == 0) res.ValidityMask.SetNull(i);
+                        else res.Memory.Span[i] = lI8.Memory.Span[i] % d;
+                    }
+                }
+                else { res.Dispose(); throw new NotSupportedException($"Int8Series does not support operation {type}."); }
                 return res;
             }
             if (left is Data.Int16Series lI16 && right is Data.Int16Series rI16)
@@ -318,6 +408,16 @@ namespace Glacier.Polaris
                         else res.Memory.Span[i] = lI16.Memory.Span[i] / d;
                     }
                 }
+                else if (type == ExpressionType.Modulo)
+                {
+                    for (int i = 0; i < lI16.Length; i++)
+                    {
+                        short d = rI16.Memory.Span[i];
+                        if (!rI16.ValidityMask.IsValid(i) || d == 0) res.ValidityMask.SetNull(i);
+                        else res.Memory.Span[i] = lI16.Memory.Span[i] % d;
+                    }
+                }
+                else { res.Dispose(); throw new NotSupportedException($"Int16Series does not support operation {type}."); }
                 return res;
             }
             if (left is Data.UInt8Series lU8 && right is Data.UInt8Series rU8)
@@ -335,6 +435,16 @@ namespace Glacier.Polaris
                         else res.Memory.Span[i] = lU8.Memory.Span[i] / d;
                     }
                 }
+                else if (type == ExpressionType.Modulo)
+                {
+                    for (int i = 0; i < lU8.Length; i++)
+                    {
+                        byte d = rU8.Memory.Span[i];
+                        if (!rU8.ValidityMask.IsValid(i) || d == 0) res.ValidityMask.SetNull(i);
+                        else res.Memory.Span[i] = lU8.Memory.Span[i] % d;
+                    }
+                }
+                else { res.Dispose(); throw new NotSupportedException($"UInt8Series does not support operation {type}."); }
                 return res;
             }
             if (left is Data.UInt16Series lU16 && right is Data.UInt16Series rU16)
@@ -352,6 +462,16 @@ namespace Glacier.Polaris
                         else res.Memory.Span[i] = lU16.Memory.Span[i] / d;
                     }
                 }
+                else if (type == ExpressionType.Modulo)
+                {
+                    for (int i = 0; i < lU16.Length; i++)
+                    {
+                        ushort d = rU16.Memory.Span[i];
+                        if (!rU16.ValidityMask.IsValid(i) || d == 0) res.ValidityMask.SetNull(i);
+                        else res.Memory.Span[i] = lU16.Memory.Span[i] % d;
+                    }
+                }
+                else { res.Dispose(); throw new NotSupportedException($"UInt16Series does not support operation {type}."); }
                 return res;
             }
             if (left is Data.UInt32Series lU32 && right is Data.UInt32Series rU32)
@@ -369,6 +489,16 @@ namespace Glacier.Polaris
                         else res.Memory.Span[i] = (long)lU32.Memory.Span[i] / d;
                     }
                 }
+                else if (type == ExpressionType.Modulo)
+                {
+                    for (int i = 0; i < lU32.Length; i++)
+                    {
+                        uint d = rU32.Memory.Span[i];
+                        if (!rU32.ValidityMask.IsValid(i) || d == 0) res.ValidityMask.SetNull(i);
+                        else res.Memory.Span[i] = (long)lU32.Memory.Span[i] % d;
+                    }
+                }
+                else { res.Dispose(); throw new NotSupportedException($"UInt32Series does not support operation {type}."); }
                 return res;
             }
             if (left is Data.UInt64Series lU64 && right is Data.UInt64Series rU64)
@@ -378,6 +508,16 @@ namespace Glacier.Polaris
                 else if (type == ExpressionType.Subtract) for (int i = 0; i < lU64.Length; i++) res.Memory.Span[i] = (double)lU64.Memory.Span[i] - (double)rU64.Memory.Span[i];
                 else if (type == ExpressionType.Multiply) for (int i = 0; i < lU64.Length; i++) res.Memory.Span[i] = (double)lU64.Memory.Span[i] * (double)rU64.Memory.Span[i];
                 else if (type == ExpressionType.Divide) for (int i = 0; i < lU64.Length; i++) res.Memory.Span[i] = (double)lU64.Memory.Span[i] / (double)rU64.Memory.Span[i];
+                else if (type == ExpressionType.Modulo)
+                {
+                    for (int i = 0; i < lU64.Length; i++)
+                    {
+                        ulong d = rU64.Memory.Span[i];
+                        if (!lU64.ValidityMask.IsValid(i) || !rU64.ValidityMask.IsValid(i) || d == 0) res.ValidityMask.SetNull(i);
+                        else res.Memory.Span[i] = lU64.Memory.Span[i] % d;
+                    }
+                }
+                else { res.Dispose(); throw new NotSupportedException($"UInt64Series does not support operation {type}."); }
                 return res;
             }
             if (left is Data.Float32Series lF32 && right is Data.Float32Series rF32)
@@ -387,40 +527,92 @@ namespace Glacier.Polaris
                 else if (type == ExpressionType.Subtract) for (int i = 0; i < lF32.Length; i++) res.Memory.Span[i] = (double)lF32.Memory.Span[i] - (double)rF32.Memory.Span[i];
                 else if (type == ExpressionType.Multiply) for (int i = 0; i < lF32.Length; i++) res.Memory.Span[i] = (double)lF32.Memory.Span[i] * (double)rF32.Memory.Span[i];
                 else if (type == ExpressionType.Divide) for (int i = 0; i < lF32.Length; i++) res.Memory.Span[i] = (double)lF32.Memory.Span[i] / (double)rF32.Memory.Span[i];
+                else if (type == ExpressionType.Modulo)
+                {
+                    for (int i = 0; i < lF32.Length; i++)
+                    {
+                        if (!lF32.ValidityMask.IsValid(i) || !rF32.ValidityMask.IsValid(i)) res.ValidityMask.SetNull(i);
+                        else res.Memory.Span[i] = (double)lF32.Memory.Span[i] % (double)rF32.Memory.Span[i];
+                    }
+                }
+                else { res.Dispose(); throw new NotSupportedException($"Float32Series does not support operation {type}."); }
                 return res;
             }
 
 
             // Mixed-type promotion: promote narrower types to wider types
-            // Determine the target type based on the widest type present
             var typeOrder = GetNumericTypeOrder(left, right);
             if (typeOrder != null)
             {
-                var (promotedLeft, promotedRight, resultType) = typeOrder.Value;
-                if (promotedLeft != null) return DispatchArithmetic(promotedLeft, right, type);
-                if (promotedRight != null) return DispatchArithmetic(left, promotedRight, type);
-                // Both promoted? shouldn't happen since we assign both
+                var (promotedLeft, promotedRight, _) = typeOrder.Value;
+                if (promotedLeft != null && promotedRight != null)
+                {
+                    using (promotedLeft)
+                    using (promotedRight)
+                    {
+                        return DispatchArithmetic(promotedLeft, promotedRight, type);
+                    }
+                }
+                if (promotedLeft != null)
+                {
+                    using (promotedLeft)
+                    {
+                        return DispatchArithmetic(promotedLeft, right, type);
+                    }
+                }
+                if (promotedRight != null)
+                {
+                    using (promotedRight)
+                    {
+                        return DispatchArithmetic(left, promotedRight, type);
+                    }
+                }
             }
 
             // Handle NullSeries: NullSeries op X = NullSeries
-            if (left is Data.NullSeries) return new Data.NullSeries("null", left.Length);
-            if (right is Data.NullSeries) return new Data.NullSeries("null", right.Length);
+            if (left is Data.NullSeries || right is Data.NullSeries)
+                return new Data.NullSeries("null", Math.Max(left.Length, right.Length));
 
-            // Handle Decimal arithmetic (decimal doesn't support INumber<T>, use manual loop)
+            // Handle Decimal arithmetic (guarding nulls and div/mod by zero)
             if (left is Data.DecimalSeries lDec && right is Data.DecimalSeries rDec)
             {
                 var res = new Data.DecimalSeries("res", lDec.Length);
                 var lSpan = lDec.Memory.Span;
                 var rSpan = rDec.Memory.Span;
                 var rSpan2 = res.Memory.Span;
-                if (type == ExpressionType.Add)
-                    for (int i = 0; i < lSpan.Length; i++) rSpan2[i] = lSpan[i] + rSpan[i];
-                else if (type == ExpressionType.Subtract)
-                    for (int i = 0; i < lSpan.Length; i++) rSpan2[i] = lSpan[i] - rSpan[i];
-                else if (type == ExpressionType.Multiply)
-                    for (int i = 0; i < lSpan.Length; i++) rSpan2[i] = lSpan[i] * rSpan[i];
-                else if (type == ExpressionType.Divide)
-                    for (int i = 0; i < lSpan.Length; i++) rSpan2[i] = lSpan[i] / rSpan[i];
+                var lMask = lDec.ValidityMask;
+                var rMask = rDec.ValidityMask;
+                for (int i = 0; i < lSpan.Length; i++)
+                {
+                    if (!lMask.IsValid(i) || !rMask.IsValid(i))
+                    {
+                        res.ValidityMask.SetNull(i);
+                        continue;
+                    }
+                    switch (type)
+                    {
+                        case ExpressionType.Add:
+                            rSpan2[i] = lSpan[i] + rSpan[i];
+                            break;
+                        case ExpressionType.Subtract:
+                            rSpan2[i] = lSpan[i] - rSpan[i];
+                            break;
+                        case ExpressionType.Multiply:
+                            rSpan2[i] = lSpan[i] * rSpan[i];
+                            break;
+                        case ExpressionType.Divide:
+                            if (rSpan[i] == 0m) res.ValidityMask.SetNull(i);
+                            else rSpan2[i] = lSpan[i] / rSpan[i];
+                            break;
+                        case ExpressionType.Modulo:
+                            if (rSpan[i] == 0m) res.ValidityMask.SetNull(i);
+                            else rSpan2[i] = lSpan[i] % rSpan[i];
+                            break;
+                        default:
+                            res.Dispose();
+                            throw new NotSupportedException($"DecimalSeries does not support operation {type}.");
+                    }
+                }
                 return res;
             }
 
@@ -447,6 +639,13 @@ namespace Glacier.Polaris
                 if (s is Data.UInt8Series) return 35;
                 if (s is Data.Int8Series) return 30;
                 return 0; // Non-numeric
+            }
+
+            // (Int64, UInt64) cannot losslessly fit in either signed or unsigned 64-bit integer -> promote both to Float64
+            if ((left is Data.Int64Series && right is Data.UInt64Series) ||
+                (left is Data.UInt64Series && right is Data.Int64Series))
+            {
+                return (PromoteToFloat64(left), PromoteToFloat64(right), nameof(Double));
             }
 
             int leftRank = Rank(left);

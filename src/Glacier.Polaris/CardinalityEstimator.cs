@@ -35,7 +35,7 @@ namespace Glacier.Polaris
                         JoinType.Inner => Math.Min(leftEst, rightEst),
                         JoinType.Left => leftEst,
                         JoinType.Outer => Math.Max(leftEst, rightEst),
-                        JoinType.Cross => leftEst * rightEst,
+                        JoinType.Cross => (leftEst > 0 && rightEst > long.MaxValue / leftEst) ? long.MaxValue : leftEst * rightEst,
                         _ => leftEst
                     };
                 }

@@ -47,6 +47,7 @@ namespace Glacier.Polaris
 
         public static Expr operator <(Expr left, Expr right) => BuildBinary(left, right, System.Linq.Expressions.ExpressionType.LessThan);
         public static Expr operator >=(Expr left, Expr right) => BuildBinary(left, right, System.Linq.Expressions.ExpressionType.GreaterThanOrEqual);
+        public static Expr operator %(Expr left, Expr right) => BuildBinary(left, right, System.Linq.Expressions.ExpressionType.Modulo);
         public static Expr operator <=(Expr left, Expr right) => BuildBinary(left, right, System.Linq.Expressions.ExpressionType.LessThanOrEqual);
         public static Expr operator ==(Expr left, Expr right) => BuildBinary(left, right, System.Linq.Expressions.ExpressionType.Equal);
         public static Expr operator !=(Expr left, Expr right) => BuildBinary(left, right, System.Linq.Expressions.ExpressionType.NotEqual);
@@ -155,9 +156,11 @@ namespace Glacier.Polaris
             return new Expr(System.Linq.Expressions.Expression.Call(null, method, this.Expression, valueExpr));
         }
 
+        internal static Expr FillNullExprOp(Expr e, Expr value) => null!;
+
         public Expr FillNull(Expr value)
         {
-            var method = typeof(Expr).GetMethod("FillNullExprOp", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static) ?? typeof(Expr).GetMethod("FillNullOp", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+            var method = typeof(Expr).GetMethod(nameof(FillNullExprOp), System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
             return new Expr(System.Linq.Expressions.Expression.Call(null, method, this.Expression, value.Expression));
         }
 

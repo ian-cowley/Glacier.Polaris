@@ -110,7 +110,8 @@ namespace Glacier.Polaris
         {
             var groupKeyCols = new ISeries[groupColumns.Length];
             int[] firstIndices = new int[groups.Count];
-            for (int gi = 0; gi < groups.Count; gi++) firstIndices[gi] = groups[gi][0];
+            for (int gi = 0; gi < groups.Count; gi++)
+                firstIndices[gi] = groups[gi].Count > 0 ? groups[gi][0] : -1;
 
             for (int c = 0; c < groupColumns.Length; c++)
             {
@@ -155,7 +156,7 @@ namespace Glacier.Polaris
                     if (isSimple)
                     {
                         var aggMce = (MethodCallExpression)innerBody;
-                        string aggType = aggMce.Method.Name.Replace("Op", "").ToLower();
+                        string aggType = aggMce.Method.Name.Replace("Op", "").ToLowerInvariant();
                         string colName = (string)((ConstantExpression)((MethodCallExpression)aggMce.Arguments[0]).Arguments[0]).Value!;
 
                         var series = fullDf.GetColumn(colName);
@@ -170,107 +171,66 @@ namespace Glacier.Polaris
                         colTracker.Visit(innerBody);
                         var usedCols = colTracker.Columns.ToArray();
 
-                        ISeries? firstResult = null;
+                        string resultName = alias ?? "result";
+                        ISeries? accumulated = null;
+                        List<string?>? stringAccum = null;
                         int resultIdx = 0;
                         foreach (var group in groups)
                         {
-                            var subCols = new List<ISeries>();
-                            foreach (var colName in usedCols)
+                            var groupDisposables = new List<IDisposable>();
+                            try
                             {
-                                var sourceCol = fullDf.GetColumn(colName);
-                                int n = group.Count;
-                                ISeries subCol;
-                                if (sourceCol is Int32Series i32)
+                                var subCols = new List<ISeries>(usedCols.Length);
+                                foreach (var colName in usedCols)
                                 {
-                                    subCol = new Int32Series(colName, n);
-                                    for (int i = 0; i < n; i++) ((Int32Series)subCol).Memory.Span[i] = i32.Memory.Span[group[i]];
+                                    var sourceCol = fullDf.GetColumn(colName);
+                                    int n = group.Count;
+                                    var groupSpan = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(group);
+                                    ISeries subCol = Compute.UniqueKernels.CreateSeriesForTake(sourceCol, groupSpan, colName);
+                                    if (n > 0) sourceCol.Take(subCol, groupSpan);
+                                    subCols.Add(subCol);
                                 }
-                                else if (sourceCol is Float64Series f64)
+                                using var subDf = new DataFrame(subCols);
+                                var groupResult = EvaluateExpression(innerBody, subDf, groupDisposables);
+                                bool isNullResult = groupResult.Length == 0 || groupResult.ValidityMask.IsNull(0);
+
+                                if (accumulated == null && stringAccum == null)
                                 {
-                                    subCol = new Float64Series(colName, n);
-                                    for (int i = 0; i < n; i++) ((Float64Series)subCol).Memory.Span[i] = f64.Memory.Span[group[i]];
-                                }
-                                else if (sourceCol is Utf8StringSeries u8)
-                                {
-                                    int totalBytes = 0;
-                                    for (int i = 0; i < n; i++) totalBytes += u8.GetStringSpan(group[i]).Length;
-                                    subCol = new Utf8StringSeries(colName, n, totalBytes);
-                                    int offset = 0;
-                                    for (int i = 0; i < n; i++)
+                                    if (groupResult is Utf8StringSeries)
                                     {
-                                        var span = u8.GetStringSpan(group[i]);
-                                        span.CopyTo(((Utf8StringSeries)subCol).DataBytes.Span.Slice(offset));
-                                        offset += span.Length;
-                                        ((Utf8StringSeries)subCol).Offsets.Span[i + 1] = offset;
+                                        stringAccum = new List<string?>(groups.Count);
+                                        for (int k = 0; k < groups.Count; k++) stringAccum.Add(null);
+                                    }
+                                    else
+                                    {
+                                        accumulated = groupResult.CloneEmpty(groups.Count);
+                                        accumulated.Rename(resultName);
+                                        resultColumns.Add(accumulated);
                                     }
                                 }
-                                else if (sourceCol is Int64Series i64)
-                                {
-                                    subCol = new Int64Series(colName, n);
-                                    for (int i = 0; i < n; i++) ((Int64Series)subCol).Memory.Span[i] = i64.Memory.Span[group[i]];
-                                }
-                                else if (sourceCol is BooleanSeries bs)
-                                {
-                                    subCol = new BooleanSeries(colName, n);
-                                    for (int i = 0; i < n; i++) ((BooleanSeries)subCol).Memory.Span[i] = bs.Memory.Span[group[i]];
-                                }
-                                else
-                                {
-                                    var groupSpan = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(group);
-                                    subCol = Compute.UniqueKernels.CreateSeriesForTake(sourceCol, groupSpan, colName);
-                                    sourceCol.Take(subCol, groupSpan);
-                                }
-                                for (int i = 0; i < n; i++)
-                                {
-                                    if (sourceCol.ValidityMask.IsNull(group[i]))
-                                        subCol.ValidityMask.SetNull(i);
-                                }
-                                subCols.Add(subCol);
-                            }
-                            var subDf = new DataFrame(subCols);
-                            var groupResult = EvaluateExpression(innerBody, subDf, disposables);
 
-                            if (firstResult == null)
-                            {
-                                firstResult = groupResult;
-                                if (groupResult is Int32Series ri32)
+                                if (stringAccum != null)
                                 {
-                                    var res = new Int32Series(alias ?? "result", groups.Count);
-                                    res.Memory.Span[0] = ri32.Memory.Span[0];
-                                    resultColumns.Add(res);
+                                    stringAccum[resultIdx] = isNullResult ? null : groupResult.Get(0)?.ToString();
                                 }
-                                else if (groupResult is Float64Series rf64)
+                                else if (accumulated != null)
                                 {
-                                    var res = new Float64Series(alias ?? "result", groups.Count);
-                                    res.Memory.Span[0] = rf64.Memory.Span[0];
-                                    resultColumns.Add(res);
-                                }
-                                else if (groupResult is Int64Series ri64)
-                                {
-                                    var res = new Int64Series(alias ?? "result", groups.Count);
-                                    res.Memory.Span[0] = ri64.Memory.Span[0];
-                                    resultColumns.Add(res);
-                                }
-                                else if (groupResult is BooleanSeries rb)
-                                {
-                                    var res = new BooleanSeries(alias ?? "result", groups.Count);
-                                    res.Memory.Span[0] = rb.Memory.Span[0];
-                                    resultColumns.Add(res);
+                                    if (isNullResult)
+                                        accumulated.ValidityMask.SetNull(resultIdx);
+                                    else
+                                        groupResult.Take(accumulated, 0, resultIdx);
                                 }
                             }
-                            else
+                            finally
                             {
-                                var lastResult = resultColumns[resultColumns.Count - 1];
-                                if (lastResult is Int32Series ri32 && groupResult is Int32Series gi32)
-                                    ri32.Memory.Span[resultIdx] = gi32.Memory.Span[0];
-                                else if (lastResult is Float64Series rf64 && groupResult is Float64Series gf64)
-                                    rf64.Memory.Span[resultIdx] = gf64.Memory.Span[0];
-                                else if (lastResult is Int64Series ri64 && groupResult is Int64Series gi64)
-                                    ri64.Memory.Span[resultIdx] = gi64.Memory.Span[0];
-                                else if (lastResult is BooleanSeries rb && groupResult is BooleanSeries gb)
-                                    rb.Memory.Span[resultIdx] = gb.Memory.Span[0];
+                                foreach (var d in groupDisposables) d.Dispose();
                             }
                             resultIdx++;
+                        }
+
+                        if (stringAccum != null)
+                        {
+                            resultColumns.Add(Utf8StringSeries.FromStrings(resultName, stringAccum.ToArray()));
                         }
                     }
                 }
@@ -348,28 +308,124 @@ namespace Glacier.Polaris
             var rightTask = Task.Run(async () =>
             {
                 var rightResults = new List<DataFrame>();
-                await foreach (var df in rightSource) rightResults.Add(df);
-                return DataFrame.Concat(rightResults);
+                await foreach (var df in rightSource.ConfigureAwait(false)) rightResults.Add(df);
+                if (rightResults.Count == 0) return (Df: new DataFrame(Array.Empty<ISeries>()), Owns: true);
+                if (rightResults.Count == 1) return (Df: rightResults[0], Owns: false);
+                return (Df: DataFrame.Concat(rightResults), Owns: true);
             });
 
-            var channel = System.Threading.Channels.Channel.CreateUnbounded<DataFrame>();
-            var leftTask = Task.Run(async () =>
+            // For Outer/Semi/Anti/Cross joins, global key matching across both sides is required
+            // so unmatched right rows are not duplicated across left chunks.
+            if (type == JoinType.Outer || type == JoinType.Semi || type == JoinType.Anti || type == JoinType.Cross)
             {
+                var leftChunks = new List<DataFrame>();
+                (DataFrame Df, bool Owns) rightInfo = default;
+                DataFrame? leftDf = null;
+                bool ownsLeft = false;
                 try
                 {
-                    await foreach (var df in leftSource) await channel.Writer.WriteAsync(df);
+                    await foreach (var df in leftSource.ConfigureAwait(false)) leftChunks.Add(df);
+                    rightInfo = await rightTask.ConfigureAwait(false);
+                    if (leftChunks.Count == 0)
+                    {
+                        if (type == JoinType.Outer && rightInfo.Df.Columns.Count > 0)
+                        {
+                            using var emptyLeft = new DataFrame(Array.Empty<ISeries>());
+                            yield return emptyLeft.Join(rightInfo.Df, leftOn, rightOn, type);
+                        }
+                        yield break;
+                    }
+                    if (leftChunks.Count == 1)
+                    {
+                        leftDf = leftChunks[0];
+                        ownsLeft = false;
+                    }
+                    else
+                    {
+                        leftDf = DataFrame.Concat(leftChunks);
+                        ownsLeft = true;
+                    }
+                    yield return leftDf.Join(rightInfo.Df, leftOn, rightOn, type);
                 }
                 finally
                 {
-                    channel.Writer.Complete();
+                    if (ownsLeft) leftDf?.Dispose();
+                    if (rightInfo.Owns) rightInfo.Df?.Dispose();
+                    else if (!rightTask.IsCompleted)
+                    {
+                        try
+                        {
+                            var ri = await rightTask.ConfigureAwait(false);
+                            if (ri.Owns) ri.Df?.Dispose();
+                        }
+                        catch { /* observe background task fault during cleanup */ }
+                    }
+                    else if (rightTask.IsFaulted)
+                    {
+                        _ = rightTask.Exception;
+                    }
+                }
+                yield break;
+            }
+
+            using var cts = new System.Threading.CancellationTokenSource();
+            var channel = System.Threading.Channels.Channel.CreateBounded<DataFrame>(
+                new System.Threading.Channels.BoundedChannelOptions(16)
+                {
+                    SingleWriter = true,
+                    SingleReader = true,
+                    FullMode = System.Threading.Channels.BoundedChannelFullMode.Wait
+                });
+
+            var leftTask = Task.Run(async () =>
+            {
+                Exception? leftEx = null;
+                try
+                {
+                    await foreach (var df in leftSource.WithCancellation(cts.Token).ConfigureAwait(false))
+                        await channel.Writer.WriteAsync(df, cts.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (cts.IsCancellationRequested)
+                {
+                    // Consumer stopped early or rightTask faulted; exit cleanly without blocking.
+                }
+                catch (Exception ex)
+                {
+                    leftEx = ex;
+                    throw;
+                }
+                finally
+                {
+                    channel.Writer.TryComplete(leftEx);
                 }
             });
 
-            var rightDf = await rightTask;
-
-            await foreach (var leftDf in channel.Reader.ReadAllAsync())
+            (DataFrame Df, bool Owns) materializedRight = default;
+            try
             {
-                yield return leftDf.Join(rightDf, leftOn, rightOn, type);
+                materializedRight = await rightTask.ConfigureAwait(false);
+
+                await foreach (var leftDf in channel.Reader.ReadAllAsync().ConfigureAwait(false))
+                {
+                    yield return leftDf.Join(materializedRight.Df, leftOn, rightOn, type);
+                }
+
+                await leftTask.ConfigureAwait(false);
+            }
+            finally
+            {
+                cts.Cancel();
+                channel.Writer.TryComplete();
+                if (materializedRight.Owns) materializedRight.Df?.Dispose();
+                try
+                {
+                    await leftTask.ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (cts.IsCancellationRequested)
+                {
+                    // Expected on early break / rightTask fault cleanup.
+                }
+                catch { /* observe fault without masking primary exception */ }
             }
         }
 

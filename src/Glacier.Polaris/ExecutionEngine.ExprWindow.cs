@@ -119,14 +119,6 @@ namespace Glacier.Polaris
                     }
                     else
                     {
-                        // hex/base64: if input is BinarySeries, encode to string; if input is Utf8StringSeries, decode to binary
-                        if (series is Data.BinarySeries bin)
-                        {
-                            // Binary → hex/base64 string (interpret as "encode binary to text representation")
-                            var result = Compute.BinaryKernels.Encode(bin, encoding);
-                            disposables.Add(result);
-                            return result;
-                        }
                         if (series is Data.Utf8StringSeries utf8)
                         {
                             // hex/base64 string → binary (round-trip decode)
@@ -134,7 +126,7 @@ namespace Glacier.Polaris
                             disposables.Add(result);
                             return result;
                         }
-                        throw new NotSupportedException("Bin.Decode requires BinarySeries or Utf8StringSeries for non-utf8 encodings.");
+                        throw new NotSupportedException($"Bin.Decode('{encoding}') requires Utf8StringSeries.");
                     }
                 }
 
@@ -386,6 +378,130 @@ namespace Glacier.Polaris
                     disposables.Add(result);
                     return result;
                 }
+                else if (mce.Method.Name == "FillNullExprOp")
+                {
+                    ISeries left = EvaluateExpression(mce.Arguments[0], df, disposables);
+                    ISeries fallback = EvaluateExpression(mce.Arguments[1], df, disposables);
+                    var result = EvaluateCoalesceTwo(left, fallback);
+                    disposables.Add(result);
+                    return result;
+                }
+                else if (mce.Method.Name == "ContainsOp")
+                {
+                    ISeries series = EvaluateExpression(mce.Arguments[0], df, disposables);
+                    var arg1 = mce.Arguments[1];
+                    if (arg1 is UnaryExpression ue && ue.NodeType == ExpressionType.Convert) arg1 = ue.Operand;
+                    object value = ((ConstantExpression)arg1).Value!;
+                    ISeries result;
+                    if (series is Data.ListSeries list)
+                    {
+                        result = Compute.ListKernels.Contains(list, value);
+                    }
+                    else if (series is Data.Utf8StringSeries utf8 && value is string pattern)
+                    {
+                        using var intRes = new Data.Int32Series(utf8.Name + "_contains", utf8.Length);
+                        intRes.Memory.Span.Clear();
+                        Compute.StringKernels.Contains(utf8.DataBytes.Span, utf8.Offsets.Span, pattern, intRes.Memory.Span);
+                        var boolRes = new Data.BooleanSeries(utf8.Name + "_contains", utf8.Length);
+                        for (int i = 0; i < utf8.Length; i++)
+                        {
+                            if (utf8.ValidityMask.IsNull(i)) boolRes.ValidityMask.SetNull(i);
+                            else boolRes.Memory.Span[i] = intRes.Memory.Span[i] != 0;
+                        }
+                        result = boolRes;
+                    }
+                    else if (series is Data.BinarySeries bin && value is byte[] bytes)
+                    {
+                        result = Compute.BinaryKernels.Contains(bin, bytes);
+                    }
+                    else
+                    {
+                        var boolRes = new Data.BooleanSeries(series.Name + "_contains", series.Length);
+                        for (int i = 0; i < series.Length; i++)
+                        {
+                            if (series.ValidityMask.IsNull(i)) boolRes.ValidityMask.SetNull(i);
+                            else boolRes.Memory.Span[i] = Equals(series.Get(i), value);
+                        }
+                        result = boolRes;
+                    }
+                    disposables.Add(result);
+                    return result;
+                }
+                else if (mce.Method.Name == "JoinStringOp")
+                {
+                    ISeries series = EvaluateExpression(mce.Arguments[0], df, disposables);
+                    string separator = (string)((ConstantExpression)mce.Arguments[1]).Value!;
+                    ISeries result;
+                    if (series is Data.ListSeries list)
+                    {
+                        result = Compute.ListKernels.Join(list, separator);
+                    }
+                    else if (series is Data.Utf8StringSeries utf8)
+                    {
+                        var parts = new List<string>(utf8.Length);
+                        for (int i = 0; i < utf8.Length; i++)
+                        {
+                            if (!utf8.ValidityMask.IsNull(i))
+                                parts.Add(utf8.GetString(i)!);
+                        }
+                        result = Data.Utf8StringSeries.FromStrings(utf8.Name + "_join", new string?[] { string.Join(separator, parts) });
+                    }
+                    else
+                    {
+                        throw new NotSupportedException($"Join requires ListSeries or Utf8StringSeries, got {series.GetType().Name}.");
+                    }
+                    disposables.Add(result);
+                    return result;
+                }
+                else if (mce.Method.Name == "ValueCountsOp")
+                {
+                    ISeries series = EvaluateExpression(mce.Arguments[0], df, disposables);
+                    bool sort = (bool)((ConstantExpression)mce.Arguments[1]).Value!;
+                    bool parallel = (bool)((ConstantExpression)mce.Arguments[2]).Value!;
+                    var vcDf = Compute.UniqueKernels.ValueCounts(series, sort, parallel);
+                    var result = new Data.StructSeries(series.Name + "_value_counts", vcDf.Columns.ToArray());
+                    disposables.Add(result);
+                    return result;
+                }
+                else if (mce.Method.Name == "IsFirstOp")
+                {
+                    ISeries series = EvaluateExpression(mce.Arguments[0], df, disposables);
+                    var result = Compute.UniqueKernels.IsFirst(series);
+                    disposables.Add(result);
+                    return result;
+                }
+                else if (mce.Method.Name == "EntropyOp")
+                {
+                    ISeries series = EvaluateExpression(mce.Arguments[0], df, disposables);
+                    double entropy = Compute.AggregationKernels.Entropy(series);
+                    var result = new Data.Float64Series(series.Name + "_entropy", 1) { [0] = entropy };
+                    disposables.Add(result);
+                    return result;
+                }
+                else if (mce.Method.Name == "ApproxNUniqueOp")
+                {
+                    ISeries series = EvaluateExpression(mce.Arguments[0], df, disposables);
+                    int nunique = Compute.UniqueKernels.ApproxNUnique(series);
+                    var result = new Data.Int32Series(series.Name + "_approx_n_unique", 1) { [0] = nunique };
+                    disposables.Add(result);
+                    return result;
+                }
+                else if (mce.Method.Name == "HashOp")
+                {
+                    ISeries series = EvaluateExpression(mce.Arguments[0], df, disposables);
+                    var result = Compute.HashKernels.Hash(series);
+                    disposables.Add(result);
+                    return result;
+                }
+                else if (mce.Method.Name == "MapElementsOp")
+                {
+                    ISeries series = EvaluateExpression(mce.Arguments[0], df, disposables);
+                    var mapping = (Func<object?, object?>)((ConstantExpression)mce.Arguments[1]).Value!;
+                    var returnType = (Type)((ConstantExpression)mce.Arguments[2]).Value!;
+                    var result = Compute.ComputeKernels.MapElements(series, mapping, returnType);
+                    disposables.Add(result);
+                    return result;
+                }
                 else if (mce.Method.Name == "OverOp")
                 {
                     var innerExpr = mce.Arguments[0];
@@ -393,14 +509,14 @@ namespace Glacier.Polaris
 
                     if (innerExpr is MethodCallExpression innerMce)
                     {
-                        string aggType = innerMce.Method.Name.Replace("Op", "").ToLower(); // sum, mean, count
+                        string aggType = innerMce.Method.Name.Replace("Op", "").ToLowerInvariant(); // sum, mean, count
                         var targetColExpr = innerMce.Arguments[0];
                         var targetSeries = EvaluateExpression(targetColExpr, df, disposables);
 
                         var gCols = groupCols.Select(c => df.GetColumn(c)).ToArray();
                         var groups = Compute.GroupByKernels.GroupBy(gCols);
 
-                        var aggregated = Compute.GroupByKernels.Aggregate(targetSeries, groups, aggType);
+                        using var aggregated = Compute.GroupByKernels.Aggregate(targetSeries, groups, aggType);
                         var broadcasted = Compute.WindowKernels.BroadcastOver(aggregated, groups, df.RowCount);
 
                         disposables.Add(broadcasted);
@@ -409,6 +525,181 @@ namespace Glacier.Polaris
                     throw new NotSupportedException("Over requires an aggregation expression.");
                 }
             return null;
+        }
+
+        private static ISeries EvaluateCoalesceTwo(ISeries left, ISeries fallback)
+        {
+            int len = left.Length;
+            if (fallback.Length != 1 && fallback.Length != len)
+                throw new ArgumentException($"FillNull expression length {fallback.Length} does not match target length {len}.");
+
+            bool broadcastFallback = fallback.Length == 1 && len > 1;
+
+            if (left is Data.Utf8StringSeries leftStr)
+            {
+                if (fallback is not Data.Utf8StringSeries fbStr)
+                    throw new NotSupportedException($"FillNull(Expr) cannot coerce {fallback.DataType.Name} into Utf8String.");
+
+                int totalBytes = 0;
+                for (int i = 0; i < len; i++)
+                {
+                    if (leftStr.ValidityMask.IsValid(i))
+                        totalBytes = checked(totalBytes + leftStr.GetStringSpan(i).Length);
+                    else
+                    {
+                        int fi = broadcastFallback ? 0 : i;
+                        if (fbStr.ValidityMask.IsValid(fi))
+                            totalBytes = checked(totalBytes + fbStr.GetStringSpan(fi).Length);
+                    }
+                }
+
+                var strResult = new Data.Utf8StringSeries(leftStr.Name, len, totalBytes);
+                try
+                {
+                    var dstData = strResult.DataBytes.Span;
+                    var dstOffsets = strResult.Offsets.Span;
+                    int offset = 0;
+                    for (int i = 0; i < len; i++)
+                    {
+                        dstOffsets[i] = offset;
+                        if (leftStr.ValidityMask.IsValid(i))
+                        {
+                            var src = leftStr.GetStringSpan(i);
+                            src.CopyTo(dstData.Slice(offset));
+                            offset += src.Length;
+                            strResult.ValidityMask.SetValid(i);
+                        }
+                        else
+                        {
+                            int fi = broadcastFallback ? 0 : i;
+                            if (fbStr.ValidityMask.IsNull(fi))
+                            {
+                                strResult.ValidityMask.SetNull(i);
+                            }
+                            else
+                            {
+                                var src = fbStr.GetStringSpan(fi);
+                                src.CopyTo(dstData.Slice(offset));
+                                offset += src.Length;
+                                strResult.ValidityMask.SetValid(i);
+                            }
+                        }
+                    }
+                    dstOffsets[len] = offset;
+                    return strResult;
+                }
+                catch
+                {
+                    strResult.Dispose();
+                    throw;
+                }
+            }
+
+            if (left is Data.BinarySeries leftBin)
+            {
+                if (fallback is not Data.BinarySeries fbBin)
+                    throw new NotSupportedException($"FillNull(Expr) cannot coerce {fallback.DataType.Name} into Binary.");
+
+                int totalBytes = 0;
+                for (int i = 0; i < len; i++)
+                {
+                    if (leftBin.ValidityMask.IsValid(i))
+                        totalBytes = checked(totalBytes + leftBin.GetSpan(i).Length);
+                    else
+                    {
+                        int fi = broadcastFallback ? 0 : i;
+                        if (fbBin.ValidityMask.IsValid(fi))
+                            totalBytes = checked(totalBytes + fbBin.GetSpan(fi).Length);
+                    }
+                }
+
+                var binResult = new Data.BinarySeries(leftBin.Name, len, totalBytes);
+                try
+                {
+                    var dstData = binResult.DataBytes.Span;
+                    var dstOffsets = binResult.Offsets.Span;
+                    int offset = 0;
+                    for (int i = 0; i < len; i++)
+                    {
+                        dstOffsets[i] = offset;
+                        if (leftBin.ValidityMask.IsValid(i))
+                        {
+                            var src = leftBin.GetSpan(i);
+                            src.CopyTo(dstData.Slice(offset));
+                            offset += src.Length;
+                            binResult.ValidityMask.SetValid(i);
+                        }
+                        else
+                        {
+                            int fi = broadcastFallback ? 0 : i;
+                            if (fbBin.ValidityMask.IsNull(fi))
+                            {
+                                binResult.ValidityMask.SetNull(i);
+                            }
+                            else
+                            {
+                                var src = fbBin.GetSpan(fi);
+                                src.CopyTo(dstData.Slice(offset));
+                                offset += src.Length;
+                                binResult.ValidityMask.SetValid(i);
+                            }
+                        }
+                    }
+                    dstOffsets[len] = offset;
+                    return binResult;
+                }
+                catch
+                {
+                    binResult.Dispose();
+                    throw;
+                }
+            }
+
+            var result = left.CloneEmpty(len);
+            try
+            {
+                for (int i = 0; i < len; i++)
+                {
+                    if (left.ValidityMask.IsValid(i))
+                    {
+                        left.Take(result, i, i);
+                    }
+                    else
+                    {
+                        int fi = broadcastFallback ? 0 : i;
+                        if (fallback.ValidityMask.IsNull(fi))
+                        {
+                            result.ValidityMask.SetNull(i);
+                        }
+                        else if (fallback.GetType() == result.GetType())
+                        {
+                            fallback.Take(result, fi, i);
+                        }
+                        else if (result is Data.Float64Series f64Res)
+                        {
+                            f64Res.Memory.Span[i] = Convert.ToDouble(fallback.Get(fi), System.Globalization.CultureInfo.InvariantCulture);
+                        }
+                        else if (result is Data.Int64Series i64Res)
+                        {
+                            i64Res.Memory.Span[i] = Convert.ToInt64(fallback.Get(fi), System.Globalization.CultureInfo.InvariantCulture);
+                        }
+                        else if (result is Data.Int32Series i32Res)
+                        {
+                            i32Res.Memory.Span[i] = Convert.ToInt32(fallback.Get(fi), System.Globalization.CultureInfo.InvariantCulture);
+                        }
+                        else
+                        {
+                            throw new NotSupportedException($"FillNull(Expr) cannot coerce {fallback.DataType.Name} into {left.DataType.Name}.");
+                        }
+                    }
+                }
+                return result;
+            }
+            catch
+            {
+                result.Dispose();
+                throw;
+            }
         }
     }
 }

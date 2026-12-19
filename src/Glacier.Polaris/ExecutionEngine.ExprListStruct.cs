@@ -299,9 +299,11 @@ namespace Glacier.Polaris
                             }
                             if (alias == null) throw new InvalidOperationException("Struct.WithFields requires each field expression to have an alias.");
                             var fieldSeries = EvaluateExpression(fieldBody, df, disposables);
-                            fieldSeries.Rename(alias);
                             if (fieldSeries is IDisposable d && disposables.Contains(d))
                                 disposables.Remove(d);
+                            else
+                                fieldSeries = CloneSeriesForOwnership(fieldSeries);
+                            fieldSeries.Rename(alias);
                             newFields.Add(fieldSeries);
                         }
                         var result = Compute.StructKernels.WithFields(structSeries, newFields.ToArray());

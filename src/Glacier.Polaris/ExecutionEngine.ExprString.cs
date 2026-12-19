@@ -18,6 +18,7 @@ namespace Glacier.Polaris
                     if (series is Data.Utf8StringSeries utf8)
                     {
                         var intResult = new Data.Int32Series(utf8.Name + "_contains", utf8.Length);
+                        intResult.Memory.Span.Clear(); // NativeMemory.Alloc doesn't zero; ensure non-matches are 0
                         Compute.StringKernels.Contains(utf8.DataBytes.Span, utf8.Offsets.Span, pattern, intResult.Memory.Span);
                         intResult.ValidityMask.CopyFrom(utf8.ValidityMask);
                         // Convert Int32Series (0/1) to BooleanSeries
