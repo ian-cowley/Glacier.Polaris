@@ -352,14 +352,18 @@ namespace Glacier.Polaris
                     }
 
                     var resultSeries = EvaluateExpression(body, df, disposables);
-                    if (alias != null)
-                    {
-                        resultSeries.Rename(alias);
-                    }
-
                     if (resultSeries is IDisposable d && disposables.Contains(d))
                     {
                         disposables.Remove(d);
+                    }
+                    else
+                    {
+                        resultSeries = CloneSeriesForOwnership(resultSeries);
+                    }
+
+                    if (alias != null)
+                    {
+                        resultSeries.Rename(alias);
                     }
 
                     newColumns.Add(resultSeries);
@@ -370,6 +374,16 @@ namespace Glacier.Polaris
             {
                 foreach (var d in disposables) d.Dispose();
             }
+        }
+
+        private static ISeries CloneSeriesForOwnership(ISeries source)
+        {
+            int len = source.Length;
+            int[] idx = new int[len];
+            for (int i = 0; i < len; i++) idx[i] = i;
+            var clone = Compute.UniqueKernels.CreateSeriesForTake(source, idx, source.Name);
+            if (len > 0) source.Take(clone, idx);
+            return clone;
         }
 
         private async IAsyncEnumerable<DataFrame> ApplySelect(IAsyncEnumerable<DataFrame> source, Expr[] selExprs)
@@ -404,12 +418,15 @@ namespace Glacier.Polaris
                     if (alias == null) throw new InvalidOperationException("WithColumns requires an alias or a column reference.");
 
                     var resultSeries = EvaluateExpression(body, df, disposables);
-                    resultSeries.Rename(alias);
-
                     if (resultSeries is IDisposable d && disposables.Contains(d))
                     {
                         disposables.Remove(d);
                     }
+                    else
+                    {
+                        resultSeries = CloneSeriesForOwnership(resultSeries);
+                    }
+                    resultSeries.Rename(alias);
 
                     int existingIndex = newColumns.FindIndex(c => c.Name == alias);
                     if (existingIndex >= 0) newColumns[existingIndex] = resultSeries;

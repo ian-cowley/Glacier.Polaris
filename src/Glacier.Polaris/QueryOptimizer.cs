@@ -448,13 +448,30 @@ namespace Glacier.Polaris
                         && string.Equals(joinNode.LeftOn[0], leftJoin.LeftOn[0], StringComparison.Ordinal))
                     {
                         var candidateInner = new JoinPlanNode(leftJoin.Right, right, leftJoin.LeftOn, leftJoin.RightOn, JoinType.Inner);
-                        var candidateInnerVisited = ReorderJoins(candidateInner);
-                        var candidatePlan = new JoinPlanNode(leftJoin.Left, candidateInnerVisited, joinNode.LeftOn, joinNode.RightOn, JoinType.Inner);
-                        var originalPlan = new JoinPlanNode(left, right, joinNode.LeftOn, joinNode.RightOn, JoinType.Inner);
+                        long origInnerEst = CardinalityEstimator.Estimate(leftJoin);
+                        long candInnerEst = CardinalityEstimator.Estimate(candidateInner);
 
-                        if (SchemasMatchOrUnresolved(originalPlan, candidatePlan))
+                        if (candInnerEst < origInnerEst)
                         {
-                            return candidatePlan;
+                            var candidateInnerVisited = ReorderJoins(candidateInner);
+                            var candidatePlan = new JoinPlanNode(leftJoin.Left, candidateInnerVisited, joinNode.LeftOn, joinNode.RightOn, JoinType.Inner);
+                            var originalPlan = new JoinPlanNode(left, right, joinNode.LeftOn, joinNode.RightOn, JoinType.Inner);
+
+                            if (PlanSchemaResolver.TryResolveColumns(originalPlan, out var origCols)
+                                && PlanSchemaResolver.TryResolveColumns(candidatePlan, out var candCols))
+                            {
+                                if (origCols.SequenceEqual(candCols, StringComparer.Ordinal))
+                                {
+                                    return candidatePlan;
+                                }
+
+                                if (origCols.Count == candCols.Count
+                                    && new HashSet<string>(origCols, StringComparer.Ordinal).SetEquals(candCols))
+                                {
+                                    var restoringSelections = origCols.Select(Expr.Col).ToArray();
+                                    return new SelectPlanNode(candidatePlan, restoringSelections);
+                                }
+                            }
                         }
                     }
 
@@ -498,16 +515,6 @@ namespace Glacier.Polaris
                 case SinkParquetPlanNode spq: return spq with { Source = ReorderJoins(spq.Source) };
                 case SinkIpcPlanNode sipc: return sipc with { Source = ReorderJoins(sipc.Source) };
                 default: return node;
-            }
-
-            static bool SchemasMatchOrUnresolved(LogicalPlanNode originalPlan, LogicalPlanNode candidatePlan)
-            {
-                if (PlanSchemaResolver.TryResolveColumns(originalPlan, out var origCols)
-                    && PlanSchemaResolver.TryResolveColumns(candidatePlan, out var candCols))
-                {
-                    return origCols.SequenceEqual(candCols, StringComparer.Ordinal);
-                }
-                return true;
             }
         }
 

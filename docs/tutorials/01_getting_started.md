@@ -37,7 +37,7 @@ using var sales = new DataFrame(new ISeries[]
 });
 
 DataFrame summary = sales
-    .Filter(e => Expr.Col("Revenue") > 80.0)
+    .Filter(Expr.Col("Revenue") > 80.0)
     .GroupBy("StoreId")
     .Agg(("Revenue", "sum"), ("Revenue", "count"))
     .SortByEager(new[] { "StoreId" }, new[] { false });
