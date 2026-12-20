@@ -718,7 +718,7 @@ namespace Glacier.Polaris.Data
         public Type DataType => typeof(string);
         public int Length { get; }
 
-        private readonly System.Buffers.IMemoryOwner<byte> _dataBytes;
+        private System.Buffers.IMemoryOwner<byte> _dataBytes;
         private readonly System.Buffers.IMemoryOwner<int> _offsets;
         private readonly Glacier.Polaris.Memory.ValidityMask _validityMask;
         private int _disposed;
@@ -802,6 +802,7 @@ namespace Glacier.Polaris.Data
         {
             ObjectDisposedException.ThrowIf(_disposed != 0, this);
             if ((uint)i >= (uint)Length) throw new ArgumentOutOfRangeException(nameof(i));
+            if (_validityMask.IsNull(i)) return ReadOnlySpan<byte>.Empty;
             var offsets = _offsets.Memory.Span;
             int start = offsets[i];
             int end = offsets[i + 1];
@@ -814,34 +815,93 @@ namespace Glacier.Polaris.Data
             throw new NotSupportedException("Utf8StringSeries.CopyTo is not supported. Use specialized merging logic.");
         }
 
+        internal void EnsureDataCapacity(int requiredBytes, int preserveBytes, bool geometric = false)
+        {
+            ObjectDisposedException.ThrowIf(_disposed != 0, this);
+            ArgumentOutOfRangeException.ThrowIfNegative(requiredBytes);
+            ArgumentOutOfRangeException.ThrowIfNegative(preserveBytes);
+            if (requiredBytes > Array.MaxLength)
+                throw new InvalidOperationException("Requested UTF-8 buffer size exceeds maximum single array size.");
+
+            int currentLen = _dataBytes.Memory.Length;
+            if (preserveBytes > currentLen)
+                throw new ArgumentOutOfRangeException(nameof(preserveBytes));
+            if (requiredBytes <= currentLen)
+                return;
+
+            int newCap;
+            if (geometric)
+            {
+                int grown = (int)Math.Min(Array.MaxLength, Math.Max(1024L, (long)currentLen * 2L));
+                newCap = Math.Max(requiredBytes, grown);
+            }
+            else
+            {
+                newCap = requiredBytes;
+            }
+
+            var next = new MemoryOwnerColumn<byte>(newCap, clear: false);
+            if (preserveBytes > 0)
+            {
+                _dataBytes.Memory.Span.Slice(0, preserveBytes).CopyTo(next.Memory.Span);
+            }
+
+            var old = _dataBytes;
+            _dataBytes = next;
+            old.Dispose();
+        }
+
         public void Take(ISeries target, ReadOnlySpan<int> indices)
         {
             ObjectDisposedException.ThrowIf(_disposed != 0, this);
-            if (target is Utf8StringSeries other)
+            if (target is not Utf8StringSeries other)
+                throw new InvalidOperationException("Type mismatch in Take.");
+            ObjectDisposedException.ThrowIf(other._disposed != 0, other);
+            if (ReferenceEquals(this, other) || ReferenceEquals(_dataBytes, other._dataBytes))
+                throw new ArgumentException("Cannot Take from a Utf8StringSeries into itself or a shared buffer.", nameof(target));
+            if (indices.Length > other.Length)
+                throw new ArgumentException($"Target length {other.Length} is smaller than indices length {indices.Length}.", nameof(target));
+
+            long totalBytes = 0;
+            for (int i = 0; i < indices.Length; i++)
             {
-                var targetData = other.DataBytes.Span;
-                var targetOffsets = other.Offsets.Span;
-                int currentOffset = 0;
-                for (int i = 0; i < indices.Length; i++)
+                int idx = indices[i];
+                if (idx == -1) continue;
+                if ((uint)idx >= (uint)Length)
+                    throw new ArgumentOutOfRangeException(nameof(indices), $"Take index {idx} is out of range for Utf8StringSeries length {Length}.");
+                if (!_validityMask.IsNull(idx))
                 {
-                    targetOffsets[i] = currentOffset;
-                    if (indices[i] < 0 || this.ValidityMask.IsNull(indices[i]))
-                    {
-                        other.ValidityMask.SetNull(i);
-                        continue;
-                    }
-                    var srcSpan = GetStringSpan(indices[i]);
-                    if (currentOffset + srcSpan.Length > targetData.Length)
-                    {
-                        throw new InvalidOperationException("Target buffer too small for Take.");
-                    }
-                    srcSpan.CopyTo(targetData.Slice(currentOffset));
-                    currentOffset += srcSpan.Length;
-                    other.ValidityMask.SetValid(i);
+                    totalBytes = checked(totalBytes + GetStringSpan(idx).Length);
                 }
-                targetOffsets[indices.Length] = currentOffset;
             }
-            else throw new InvalidOperationException("Type mismatch in Take.");
+            if (totalBytes > Array.MaxLength)
+                throw new InvalidOperationException("Total UTF-8 byte length for Take exceeds maximum single array size.");
+
+            other.EnsureDataCapacity((int)totalBytes, preserveBytes: 0, geometric: false);
+
+            var targetData = other.DataBytes.Span;
+            var targetOffsets = other.Offsets.Span;
+            int currentOffset = 0;
+            for (int i = 0; i < indices.Length; i++)
+            {
+                targetOffsets[i] = currentOffset;
+                int idx = indices[i];
+                if (idx == -1 || _validityMask.IsNull(idx))
+                {
+                    other.ValidityMask.SetNull(i);
+                    continue;
+                }
+                var srcSpan = GetStringSpan(idx);
+                srcSpan.CopyTo(targetData.Slice(currentOffset));
+                currentOffset += srcSpan.Length;
+                other.ValidityMask.SetValid(i);
+            }
+            for (int trail = indices.Length; trail < other.Length; trail++)
+            {
+                targetOffsets[trail] = currentOffset;
+                other.ValidityMask.SetNull(trail);
+            }
+            targetOffsets[other.Length] = currentOffset;
         }
 
         public void Dispose()
@@ -892,51 +952,95 @@ namespace Glacier.Polaris.Data
             return series;
         }
 
+        /// <summary>
+        /// Appends element <paramref name="srcIdx"/> into <paramref name="target"/> at <paramref name="targetIdx"/>.
+        /// Single-element <c>Take</c> operates as an append-only ascending-<paramref name="targetIdx"/> writer using
+        /// <c>Offsets[target.Length]</c> as the write cursor; any <c>DataBytes</c> views previously obtained on
+        /// <paramref name="target"/> may be invalidated when the backing buffer grows.
+        /// </summary>
         public void Take(ISeries target, int srcIdx, int targetIdx)
         {
             ObjectDisposedException.ThrowIf(_disposed != 0, this);
             if ((uint)srcIdx >= (uint)Length) throw new ArgumentOutOfRangeException(nameof(srcIdx));
             if ((uint)targetIdx >= (uint)target.Length) throw new ArgumentOutOfRangeException(nameof(targetIdx));
-            if (target is Utf8StringSeries other)
+            if (target is not Utf8StringSeries other)
+                throw new InvalidOperationException("Type mismatch in Take.");
+            ObjectDisposedException.ThrowIf(other._disposed != 0, other);
+            if (ReferenceEquals(this, other) || ReferenceEquals(_dataBytes, other._dataBytes))
+                throw new ArgumentException("Cannot Take from a Utf8StringSeries into itself or a shared buffer.", nameof(target));
+
+            var targetOffsets = other.Offsets.Span;
+            int dataPos = targetOffsets[other.Length];
+            if (_validityMask.IsNull(srcIdx))
             {
-                var targetOffsets = other.Offsets.Span;
-                var targetData = other.DataBytes.Span;
-                int dataPos = targetOffsets[other.Length];
-                if (ValidityMask.IsNull(srcIdx))
-                {
-                    other.ValidityMask.SetNull(targetIdx);
-                    targetOffsets[targetIdx] = dataPos;
-                    return;
-                }
-                var srcSpan = GetStringSpan(srcIdx);
-                if (dataPos + srcSpan.Length > targetData.Length)
-                {
-                    throw new InvalidOperationException("Target buffer too small for Take.");
-                }
+                for (int k = targetIdx; k > 0 && targetOffsets[k] < dataPos; k--)
+                    targetOffsets[k] = dataPos;
+                other.ValidityMask.SetNull(targetIdx);
                 targetOffsets[targetIdx] = dataPos;
-                srcSpan.CopyTo(targetData.Slice(dataPos));
-                dataPos += srcSpan.Length;
-                targetOffsets[other.Length] = dataPos;
-                other.ValidityMask.SetValid(targetIdx);
+                if (targetOffsets[targetIdx + 1] < dataPos)
+                    targetOffsets[targetIdx + 1] = dataPos;
+                return;
             }
-            else throw new InvalidOperationException("Type mismatch in Take.");
+            var srcSpan = GetStringSpan(srcIdx);
+            long neededLong = checked((long)dataPos + srcSpan.Length);
+            if (neededLong > Array.MaxLength)
+                throw new InvalidOperationException("Total UTF-8 byte length for Take exceeds maximum single array size.");
+            int needed = (int)neededLong;
+            if (needed > other._dataBytes.Memory.Length)
+            {
+                other.EnsureDataCapacity(needed, preserveBytes: dataPos, geometric: true);
+            }
+            for (int k = targetIdx; k > 0 && targetOffsets[k] < dataPos; k--)
+                targetOffsets[k] = dataPos;
+            var targetData = other.DataBytes.Span;
+            targetOffsets[targetIdx] = dataPos;
+            srcSpan.CopyTo(targetData.Slice(dataPos));
+            dataPos = needed;
+            targetOffsets[targetIdx + 1] = dataPos;
+            targetOffsets[other.Length] = dataPos;
+            other.ValidityMask.SetValid(targetIdx);
         }
 
         public ArrowColumn ToArrowColumn()
         {
+            ObjectDisposedException.ThrowIf(_disposed != 0, this);
+            var offSpan = _offsets.Memory.Span.Slice(0, Length + 1);
+            bool monotonic = true;
+            for (int k = 1; k <= Length; k++)
+            {
+                if (offSpan[k] < offSpan[k - 1])
+                {
+                    monotonic = false;
+                    break;
+                }
+            }
+
             var field = new ArrowField(Name, ArrowType.Utf8, isNullable: _validityMask.HasNulls);
             ReadOnlyMemory<byte> offsetsMem;
-            if (_offsets is NativeMemoryOwner<int> nativeOffsets)
+            if (monotonic && _offsets is NativeMemoryOwner<int> nativeOffsets)
+            {
                 offsetsMem = nativeOffsets.AsBytesMemory();
+            }
+            else if (monotonic)
+            {
+                offsetsMem = MemoryMarshal.AsBytes(offSpan).ToArray();
+            }
             else
-                offsetsMem = MemoryMarshal.AsBytes(_offsets.Memory.Span[..(Length + 1)]).ToArray();
+            {
+                var repaired = new int[Length + 1];
+                repaired[0] = offSpan[0];
+                for (int k = 1; k <= Length; k++)
+                    repaired[k] = offSpan[k] < repaired[k - 1] ? repaired[k - 1] : offSpan[k];
+                offsetsMem = MemoryMarshal.AsBytes(repaired.AsSpan()).ToArray();
+            }
 
-            int totalBytes = Length > 0 ? _offsets.Memory.Span[Length] : 0;
+            int totalBytes = Length > 0 ? offSpan[Length] : 0;
             ReadOnlyMemory<byte> dataMem;
             if (_dataBytes is NativeMemoryOwner<byte> nativeData)
                 dataMem = nativeData.AsBytesMemory().Slice(0, totalBytes);
             else
-                dataMem = _dataBytes.Memory.Slice(0, totalBytes);
+                // Copy managed pooled backing so subsequent EnsureDataCapacity growth cannot return an aliased buffer to ArrayPool.
+                dataMem = _dataBytes.Memory.Span.Slice(0, totalBytes).ToArray();
 
             return new ArrowColumn(
                 field,

@@ -495,9 +495,12 @@ namespace Glacier.Polaris
                             int usedBytes = c.Length > 0 ? cOffsets[c.Length] : 0;
 
                             cData.Slice(0, usedBytes).CopyTo(newData.Slice(byteOffset));
+                            int prevOff = 0;
                             for (int i = 0; i < c.Length; i++)
                             {
-                                newOffsets[rowOffset + i] = byteOffset + cOffsets[i];
+                                int curOff = cOffsets[i] < prevOff ? prevOff : cOffsets[i];
+                                prevOff = curOff;
+                                newOffsets[rowOffset + i] = byteOffset + curOff;
                             }
                             c.ValidityMask.CopyTo(newCol.ValidityMask, rowOffset);
 
