@@ -4,8 +4,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <!-- NuGet Packaging Properties -->
-    <Version>1.2.9</Version>
-    <PackageReleaseNotes>v1.2.9: Wired Utf8ViewSeries (StringView16 German Strings) end-to-end across ExecutionEngine, DataFrame, Compute kernels, Sort/ExternalMergeSort, GroupBy, Join, Unique, Hash, Predicate, Conditional, and FillNull with zero-copy descriptor Take/CopyTo.</PackageReleaseNotes>
+    <Version>1.2.10</Version>
+    <PackageReleaseNotes>v1.2.10: Integrated Glacier.Formats 2.0.1 compressed-domain columnar bridges (AlpCodec with O(1) zone-map pruning, FsstCodec compressed-domain Equals/StartsWith filtering with Utf8ViewSeries round-trip, and FastLanesTransposed1024 FLMM1024 bit-packed Int32Series round-trip and threshold scan).</PackageReleaseNotes>
     <PackageId>Glacier.Polaris</PackageId>
     <Authors>Ian Cowley</Authors>
     <Company>Glacier</Company>
