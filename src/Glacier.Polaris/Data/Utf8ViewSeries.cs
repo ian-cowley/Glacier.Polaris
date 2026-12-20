@@ -401,12 +401,25 @@ namespace Glacier.Polaris.Data
             if (target is not Utf8StringSeries dst)
                 throw new NotSupportedException($"CopyTo from Utf8ViewSeries to {target.GetType().Name} is not supported.");
 
+            var dstOffsets = dst.Offsets.Span;
             if ((uint)offset > (uint)dst.Length || Length > dst.Length - offset)
                 throw new ArgumentOutOfRangeException(nameof(offset), $"CopyTo slice [{offset}..+{Length}] exceeds target length {dst.Length}.");
 
-            var dstOffsets = dst.Offsets.Span;
+            int cursor = Math.Max(dstOffsets[offset], dstOffsets[dst.Length]);
+            long requiredBytes = cursor;
+            for (int i = 0; i < Length; i++)
+            {
+                if (!_validityMask.IsNull(i))
+                    requiredBytes = checked(requiredBytes + _views.Memory.Span[i].Length);
+            }
+            if (requiredBytes > Array.MaxLength)
+                throw new InvalidOperationException("Total UTF-8 byte length for CopyTo exceeds maximum single array size.");
+            dst.EnsureDataCapacity((int)requiredBytes, preserveBytes: cursor, geometric: false);
+
+            for (int k = offset; k > 0 && dstOffsets[k] < cursor; k--)
+                dstOffsets[k] = cursor;
+
             var dstData = dst.DataBytes.Span;
-            int cursor = dstOffsets[offset];
             for (int i = 0; i < Length; i++)
             {
                 dstOffsets[offset + i] = cursor;
@@ -417,14 +430,14 @@ namespace Glacier.Polaris.Data
                 else
                 {
                     var span = StringView16.ResolveSpan(in _views.Memory.Span[i], _buffers);
-                    if (span.Length > dstData.Length - cursor)
-                        throw new InvalidOperationException("Target buffer too small for CopyTo.");
                     span.CopyTo(dstData.Slice(cursor));
                     cursor += span.Length;
                     dst.ValidityMask.SetValid(offset + i);
                 }
             }
             dstOffsets[offset + Length] = cursor;
+            if (dstOffsets[dst.Length] < cursor)
+                dstOffsets[dst.Length] = cursor;
         }
 
         public void Take(ISeries target, ReadOnlySpan<int> indices)
@@ -477,35 +490,48 @@ namespace Glacier.Polaris.Data
             if (target is Utf8StringSeries dst)
             {
                 var dstOffsets = dst.Offsets.Span;
-                var dstData = dst.DataBytes.Span;
-                if (indices.Length >= dstOffsets.Length)
-                    throw new ArgumentException($"Target offsets length {dstOffsets.Length} is too small for indices length {indices.Length}.", nameof(target));
+                if (indices.Length > dst.Length)
+                    throw new ArgumentException($"Target length {dst.Length} is smaller than indices length {indices.Length}.", nameof(target));
+                if (dstOffsets.Length <= dst.Length)
+                    throw new ArgumentException($"Target offsets length {dstOffsets.Length} is too small for target length {dst.Length}.", nameof(target));
 
+                long requiredBytes = 0;
+                for (int i = 0; i < indices.Length; i++)
+                {
+                    int idx = indices[i];
+                    if (idx == -1) continue;
+                    if ((uint)idx >= (uint)Length)
+                        throw new ArgumentOutOfRangeException(nameof(indices), $"Index {idx} out of range for Utf8ViewSeries length {Length}.");
+                    if (!_validityMask.IsNull(idx))
+                        requiredBytes = checked(requiredBytes + _views.Memory.Span[idx].Length);
+                }
+                if (requiredBytes > Array.MaxLength)
+                    throw new InvalidOperationException("Total UTF-8 byte length for Take exceeds maximum single array size.");
+
+                dst.EnsureDataCapacity((int)requiredBytes, preserveBytes: 0, geometric: false);
+
+                var dstData = dst.DataBytes.Span;
                 int cursor = 0;
                 for (int i = 0; i < indices.Length; i++)
                 {
                     dstOffsets[i] = cursor;
                     int idx = indices[i];
-                    if (idx == -1)
-                    {
-                        dst.ValidityMask.SetNull(i);
-                        continue;
-                    }
-                    if ((uint)idx >= (uint)Length)
-                        throw new ArgumentOutOfRangeException(nameof(indices), $"Index {idx} out of range for Utf8ViewSeries length {Length}.");
-                    if (_validityMask.IsNull(idx))
+                    if (idx == -1 || _validityMask.IsNull(idx))
                     {
                         dst.ValidityMask.SetNull(i);
                         continue;
                     }
                     var span = StringView16.ResolveSpan(in _views.Memory.Span[idx], _buffers);
-                    if (span.Length > dstData.Length - cursor)
-                        throw new InvalidOperationException("Target buffer too small for Take.");
                     span.CopyTo(dstData.Slice(cursor));
                     cursor += span.Length;
                     dst.ValidityMask.SetValid(i);
                 }
-                dstOffsets[indices.Length] = cursor;
+                for (int trail = indices.Length; trail < dst.Length; trail++)
+                {
+                    dstOffsets[trail] = cursor;
+                    dst.ValidityMask.SetNull(trail);
+                }
+                dstOffsets[dst.Length] = cursor;
                 return;
             }
             throw new NotSupportedException($"Take from Utf8ViewSeries into {target.GetType().Name} is not supported.");
@@ -546,23 +572,36 @@ namespace Glacier.Polaris.Data
 
             if (target is Utf8StringSeries dst)
             {
+                var dstOffsets = dst.Offsets.Span;
                 if ((uint)targetIdx >= (uint)dst.Length)
                     throw new ArgumentOutOfRangeException(nameof(targetIdx));
-                var dstOffsets = dst.Offsets.Span;
-                var dstData = dst.DataBytes.Span;
                 int cursor = dstOffsets[dst.Length];
                 if (_validityMask.IsNull(srcIdx))
                 {
+                    for (int k = targetIdx; k > 0 && dstOffsets[k] < cursor; k--)
+                        dstOffsets[k] = cursor;
                     dst.ValidityMask.SetNull(targetIdx);
                     dstOffsets[targetIdx] = cursor;
+                    if (dstOffsets[targetIdx + 1] < cursor)
+                        dstOffsets[targetIdx + 1] = cursor;
                     return;
                 }
                 var span = StringView16.ResolveSpan(in _views.Memory.Span[srcIdx], _buffers);
-                if (span.Length > dstData.Length - cursor)
-                    throw new InvalidOperationException("Target buffer too small for Take.");
+                long neededLong = checked((long)cursor + span.Length);
+                if (neededLong > Array.MaxLength)
+                    throw new InvalidOperationException("Total UTF-8 byte length for Take exceeds maximum single array size.");
+                int needed = (int)neededLong;
+                if (needed > dst.DataBytes.Length)
+                {
+                    dst.EnsureDataCapacity(needed, preserveBytes: cursor, geometric: true);
+                }
+                for (int k = targetIdx; k > 0 && dstOffsets[k] < cursor; k--)
+                    dstOffsets[k] = cursor;
+                var dstData = dst.DataBytes.Span;
                 dstOffsets[targetIdx] = cursor;
                 span.CopyTo(dstData.Slice(cursor));
-                cursor += span.Length;
+                cursor = needed;
+                dstOffsets[targetIdx + 1] = cursor;
                 dstOffsets[dst.Length] = cursor;
                 dst.ValidityMask.SetValid(targetIdx);
                 return;

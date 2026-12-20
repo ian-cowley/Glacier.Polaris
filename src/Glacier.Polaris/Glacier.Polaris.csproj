@@ -4,8 +4,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <!-- NuGet Packaging Properties -->
-    <Version>1.2.10</Version>
-    <PackageReleaseNotes>v1.2.10: Integrated Glacier.Formats 2.0.1 compressed-domain columnar bridges (AlpCodec with O(1) zone-map pruning, FsstCodec compressed-domain Equals/StartsWith filtering with Utf8ViewSeries round-trip, and FastLanesTransposed1024 FLMM1024 bit-packed Int32Series round-trip and threshold scan).</PackageReleaseNotes>
+    <Version>1.2.11</Version>
+    <PackageReleaseNotes>v1.2.11: Fixed Utf8StringSeries.Take (batch and single-element) and Utf8ViewSeries->Utf8StringSeries Take/CopyTo to grow the underlying UTF-8 byte buffer dynamically and preserve monotonic offsets across skipped-null slots, eliminating InvalidOperationException when group-by keys or taken strings exceed 16 B average.</PackageReleaseNotes>
     <PackageId>Glacier.Polaris</PackageId>
     <Authors>Ian Cowley</Authors>
     <Company>Glacier</Company>
