@@ -12,7 +12,7 @@
 
 If you process tabular data in .NET—filtering millions of rows, joining tables, computing rolling windows, or transforming CSV, Parquet, and JSON files—`Glacier.Polaris` gives you an expressive, strongly typed DataFrame engine inspired by [Polars](https://github.com/pola-rs/polars) without leaving C# or shelling out to Python.
 
-Under the hood, columns live in 64-byte aligned unmanaged buffers (`NativeMemoryOwner<T>`) with three-valued `KleeneBool` null bitmaps, a rule-based `QueryOptimizer` for predicate and projection pushdown, AVX-512/AVX2 SIMD compute kernels, and full Native AOT compatibility with zero runtime reflection.
+Under the hood, columns live in 64-byte aligned unmanaged buffers (`NativeMemoryOwner<T>`) with three-valued `KleeneBool` null bitmaps, a rule-based `QueryOptimizer` for predicate and projection pushdown, AVX-512/AVX2 and ARM64 NEON (`AdvSimd`/`Vector128`) SIMD compute kernels, and full Native AOT compatibility with zero runtime reflection.
 
 ![Glacier.Polaris Overview](assets/overview.jpg)
 
@@ -58,13 +58,25 @@ DataFrame grouped = df.GroupBy("StoreId").Agg(("Sales", "sum"), ("Sales", "count
 | Area | What It Covers | Execution Edge |
 | :--- | :--- | :--- |
 | **Lazy Pipelines** | CSV, Parquet, NDJSON, JSON array, and Compact IPC scans | Predicate, projection, slice pushdown, and inner-join reordering |
-| **Analytical Kernels** | `Inner`/`Left`/`Outer`/`Cross`/`AsOf`/`Semi`/`Anti` joins, hash `GroupBy`, `Pivot`, rolling/expanding/EWM windows | AVX-512/AVX2 SIMD bitmasks, 8-bit LSD radix `ArgSort` |
+| **Analytical Kernels** | `Inner`/`Left`/`Outer`/`Cross`/`AsOf`/`Semi`/`Anti` joins, hash `GroupBy`, `Pivot`, rolling/expanding/EWM windows | AVX-512, AVX2, and ARM64 NEON SIMD bitmasks, 8-bit LSD radix `ArgSort` |
 | **Out-of-Core Scale** | Memory-mapped columns (`FromMmf`), streaming batches (`CollectStreaming`), external merge sort spill | Unmanaged 64B-aligned buffers without GC pinning pressure |
 | **Platform & GPU** | Windows, Linux, and macOS (`.NET 10`); optional NVIDIA CUDA vector offload (`nvcuda`) | Automatic CPU SIMD fallback; zero external runtime needed |
 
 ## Benchmarks
 
-Measured in `Release` on **AMD Ryzen AI 9 HX 370 (12C/24T Zen 5, AVX-512), 31 GB RAM, Windows 11, .NET 10.0.15**:
+### Cross-Machine 10M-Row Fleet Latency (One Line Per Machine)
+
+Measured in `Release` on `10,000,000` `Int64` rows (`FilterKernels.Filter<long>` `v > 5M` and `ComputeKernels.Sum`, `.NET 10.0.15`/`10.0.16`):
+
+| Machine & CPU | SIMD Path | 10M `Int64` Filter | 10M `Int64` Sum |
+| :--- | :--- | ---: | ---: |
+| **Apple M6** *(12C ARM64, 32 GiB UMA, macOS 27.3)* | ARM64 NEON (`Vector128` 2-phase bulk store) | **1.18 ms** *(min `1.07 ms`)* | **0.53 ms** *(min `0.49 ms`)* |
+| **EVO-X1** *(Ryzen AI 9 HX 370 12C/24T, Fedora Linux)* | Zen 5 AVX-512 | **1.84 ms** *(min `1.78 ms`)* | **1.22 ms** *(min `0.97 ms`)* |
+| **Host Laptop** *(Ryzen AI 9 HX 370 12C/24T, Win11)* | Zen 5 AVX-512 | **2.02 ms** *(min `1.91 ms`)* | **1.19 ms** *(min `1.02 ms`)* |
+| **MinisForum64** *(Ryzen 9 6900HX 8C/16T, Win11)* | Zen 3+ AVX2 | **2.74 ms** *(min `2.68 ms`)* | **1.64 ms** *(min `1.61 ms`)* |
+| **Beast** *(Ryzen 5 5500 6C/12T, Win11)* | Zen 3 AVX2 | **3.50 ms** *(min `3.15 ms`)* | **1.89 ms** *(min `1.76 ms`)* |
+
+### Operation Breakdown (Ryzen AI 9 HX 370, Windows 11, `.NET 10.0.15`)
 
 | Workload | Scope | Mean Latency | Notes |
 | :--- | :--- | ---: | :--- |
