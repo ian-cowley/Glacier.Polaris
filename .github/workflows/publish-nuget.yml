@@ -62,7 +62,7 @@ jobs:
         run: dotnet pack src/Glacier.Polaris/Glacier.Polaris.csproj --configuration Release --no-build --output packages
 
       - name: Upload package artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: nupkgs
           path: packages/*.nupkg
@@ -82,7 +82,7 @@ jobs:
 
     steps:
       - name: Download package artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: nupkgs
           path: packages
