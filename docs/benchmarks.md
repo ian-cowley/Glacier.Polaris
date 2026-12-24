@@ -2,7 +2,19 @@
 
 All measurements below were captured directly from `FullSuiteBenchmark.Run()` (warmup pass followed by 3 measured iterations per operation with explicit GC collection between cases). Zero extrapolated or external competitor estimates are included.
 
-## Test Environment
+## Cross-Machine 10M-Row Fleet Latency (One Line Per Machine)
+
+Measured in `Release` on `10,000,000` `Int64` rows (`FilterKernels.Filter<long>` `v > 5M` and `ComputeKernels.Sum`, `.NET 10.0.15` / `10.0.16`):
+
+| Machine & CPU | SIMD Path | 10M `Int64` Filter | 10M `Int64` Sum |
+| :--- | :--- | ---: | ---: |
+| **Apple M6** *(12C ARM64, 32 GiB UMA, macOS 27.3)* | ARM64 NEON (`Vector128` 2-phase bulk store) | **1.18 ms** *(min `1.07 ms`)* | **0.53 ms** *(min `0.49 ms`)* |
+| **EVO-X1** *(Ryzen AI 9 HX 370 12C/24T, Fedora Linux)* | Zen 5 AVX-512 | **1.84 ms** *(min `1.78 ms`)* | **1.22 ms** *(min `0.97 ms`)* |
+| **Host Laptop** *(Ryzen AI 9 HX 370 12C/24T, Win11)* | Zen 5 AVX-512 | **2.02 ms** *(min `1.91 ms`)* | **1.19 ms** *(min `1.02 ms`)* |
+| **MinisForum64** *(Ryzen 9 6900HX 8C/16T, Win11)* | Zen 3+ AVX2 | **2.74 ms** *(min `2.68 ms`)* | **1.64 ms** *(min `1.61 ms`)* |
+| **Beast** *(Ryzen 5 5500 6C/12T, Win11)* | Zen 3 AVX2 | **3.50 ms** *(min `3.15 ms`)* | **1.89 ms** *(min `1.76 ms`)* |
+
+## Single-Host Full Suite Environment (Host Laptop)
 
 - **CPU:** AMD Ryzen AI 9 HX 370 w/ Radeon 890M (12 physical cores / 24 logical threads, Zen 5, AVX-512)
 - **GPU:** NVIDIA GeForce RTX 4060 Laptop GPU (`IsNvidiaAvailable = True`)

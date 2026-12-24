@@ -324,6 +324,115 @@ namespace Glacier.Polaris.Compute
                                         throw new ArgumentOutOfRangeException(nameof(op), op, $"Unsupported FilterOperation: {op}");
                                 }
                             }
+                            else if (Vector128.IsHardwareAccelerated && (end - start) >= 64)
+                            {
+                                var vThreshold = Vector128.Create(threshold);
+                                int step = Vector128<T>.Count;
+                                int numVectors = 64 / step;
+                                int limit = end - 64;
+
+                                switch (op)
+                                {
+                                    case FilterOperation.Equal:
+                                        while (i <= limit)
+                                        {
+                                            ulong word = 0UL;
+                                            for (int s = 0; s < numVectors; s++)
+                                            {
+                                                var vData = Vector128.Load(localData + i + s * step);
+                                                var vMask = Vector128.Equals(vData, vThreshold);
+                                                word |= ((ulong)vMask.ExtractMostSignificantBits() << (s * step));
+                                            }
+                                            localMask[i / 64] = word;
+                                            localCount += BitOperations.PopCount(word);
+                                            i += 64;
+                                        }
+                                        break;
+
+                                    case FilterOperation.NotEqual:
+                                        while (i <= limit)
+                                        {
+                                            ulong word = 0UL;
+                                            for (int s = 0; s < numVectors; s++)
+                                            {
+                                                var vData = Vector128.Load(localData + i + s * step);
+                                                var vMask = ~Vector128.Equals(vData, vThreshold);
+                                                word |= ((ulong)vMask.ExtractMostSignificantBits() << (s * step));
+                                            }
+                                            localMask[i / 64] = word;
+                                            localCount += BitOperations.PopCount(word);
+                                            i += 64;
+                                        }
+                                        break;
+
+                                    case FilterOperation.GreaterThan:
+                                        while (i <= limit)
+                                        {
+                                            ulong word = 0UL;
+                                            for (int s = 0; s < numVectors; s++)
+                                            {
+                                                var vData = Vector128.Load(localData + i + s * step);
+                                                var vMask = Vector128.GreaterThan(vData, vThreshold);
+                                                word |= ((ulong)vMask.ExtractMostSignificantBits() << (s * step));
+                                            }
+                                            localMask[i / 64] = word;
+                                            localCount += BitOperations.PopCount(word);
+                                            i += 64;
+                                        }
+                                        break;
+
+                                    case FilterOperation.GreaterThanOrEqual:
+                                        while (i <= limit)
+                                        {
+                                            ulong word = 0UL;
+                                            for (int s = 0; s < numVectors; s++)
+                                            {
+                                                var vData = Vector128.Load(localData + i + s * step);
+                                                var vMask = Vector128.GreaterThanOrEqual(vData, vThreshold);
+                                                word |= ((ulong)vMask.ExtractMostSignificantBits() << (s * step));
+                                            }
+                                            localMask[i / 64] = word;
+                                            localCount += BitOperations.PopCount(word);
+                                            i += 64;
+                                        }
+                                        break;
+
+                                    case FilterOperation.LessThan:
+                                        while (i <= limit)
+                                        {
+                                            ulong word = 0UL;
+                                            for (int s = 0; s < numVectors; s++)
+                                            {
+                                                var vData = Vector128.Load(localData + i + s * step);
+                                                var vMask = Vector128.LessThan(vData, vThreshold);
+                                                word |= ((ulong)vMask.ExtractMostSignificantBits() << (s * step));
+                                            }
+                                            localMask[i / 64] = word;
+                                            localCount += BitOperations.PopCount(word);
+                                            i += 64;
+                                        }
+                                        break;
+
+                                    case FilterOperation.LessThanOrEqual:
+                                        while (i <= limit)
+                                        {
+                                            ulong word = 0UL;
+                                            for (int s = 0; s < numVectors; s++)
+                                            {
+                                                var vData = Vector128.Load(localData + i + s * step);
+                                                var vMask = Vector128.LessThanOrEqual(vData, vThreshold);
+                                                word |= ((ulong)vMask.ExtractMostSignificantBits() << (s * step));
+                                            }
+                                            localMask[i / 64] = word;
+                                            localCount += BitOperations.PopCount(word);
+                                            i += 64;
+                                        }
+                                        break;
+
+                                    default:
+                                        throw new ArgumentOutOfRangeException(nameof(op), op, $"Unsupported FilterOperation: {op}");
+                                }
+                            }
                             else
                             {
                                 int limit = end - 64;
@@ -449,6 +558,18 @@ namespace Glacier.Polaris.Compute
                                             (vBase + vIota256_5).Store(localOut + destOffset + 40);
                                             (vBase + vIota256_6).Store(localOut + destOffset + 48);
                                             (vBase + vIota256_7).Store(localOut + destOffset + 56);
+                                            destOffset += 64;
+                                            continue;
+                                        }
+                                        else if (Vector128.IsHardwareAccelerated)
+                                        {
+                                            var vStep = Vector128.Create(4);
+                                            var vCur = Vector128.Create(baseIdx, baseIdx + 1, baseIdx + 2, baseIdx + 3);
+                                            for (int k = 0; k < 64; k += 4)
+                                            {
+                                                vCur.Store(localOut + destOffset + k);
+                                                vCur += vStep;
+                                            }
                                             destOffset += 64;
                                             continue;
                                         }
