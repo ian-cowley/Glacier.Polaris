@@ -5,7 +5,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using Glacier.Polaris.Data;
 using Parquet;
-using Parquet.Data;
 using Parquet.Schema;
 
 namespace Glacier.Polaris.IO
@@ -31,7 +30,7 @@ namespace Glacier.Polaris.IO
             return Task.Run(async () =>
             {
                 using var fileStream = File.OpenRead(filePath);
-                using var reader = await Parquet.ParquetReader.CreateAsync(fileStream, DefaultReaderOptions).ConfigureAwait(false);
+                await using var reader = await Parquet.ParquetReader.CreateAsync(fileStream, DefaultReaderOptions).ConfigureAwait(false);
                 return reader.Schema.GetDataFields().Select(f => f.Name).ToArray();
             }).GetAwaiter().GetResult();
         }
@@ -39,7 +38,7 @@ namespace Glacier.Polaris.IO
         public async IAsyncEnumerable<DataFrame> ReadAsync([System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
         {
             using var fileStream = File.OpenRead(_filePath);
-            using var reader = await Parquet.ParquetReader.CreateAsync(fileStream, DefaultReaderOptions, cancellationToken: cancellationToken).ConfigureAwait(false);
+            await using var reader = await Parquet.ParquetReader.CreateAsync(fileStream, DefaultReaderOptions, cancellationToken: cancellationToken).ConfigureAwait(false);
 
             var fields = reader.Schema.GetDataFields();
             if (_columns != null && _columns.Length > 0)
@@ -128,8 +127,7 @@ namespace Glacier.Polaris.IO
 
             foreach (var field in fields)
             {
-                var dataColumn = await rowGroupReader.ReadColumnAsync(field, cancellationToken).ConfigureAwait(false);
-                var series = ConvertDataColumn(field, dataColumn, rowCount);
+                var series = await ReadColumnAsSeriesAsync(rowGroupReader, field, rowCount, cancellationToken).ConfigureAwait(false);
                 if (series != null)
                 {
                     columns.Add(series);
@@ -147,8 +145,8 @@ namespace Glacier.Polaris.IO
             if (clrType == typeof(double) || clrType == typeof(double?)) return new Float64Series(field.Name, 0);
             if (clrType == typeof(float) || clrType == typeof(float?)) return new Float32Series(field.Name, 0);
             if (clrType == typeof(bool) || clrType == typeof(bool?)) return new BooleanSeries(field.Name, 0);
-            if (clrType == typeof(string)) return Utf8StringSeries.FromStrings(field.Name, Array.Empty<string?>());
-            if (clrType == typeof(byte[])) return new BinarySeries(field.Name, Array.Empty<byte[]?>());
+            if (clrType == typeof(string) || clrType == typeof(ReadOnlyMemory<char>) || clrType == typeof(ReadOnlyMemory<char>?)) return Utf8StringSeries.FromStrings(field.Name, Array.Empty<string?>());
+            if (clrType == typeof(byte[]) || clrType == typeof(ReadOnlyMemory<byte>) || clrType == typeof(ReadOnlyMemory<byte>?)) return new BinarySeries(field.Name, Array.Empty<byte[]?>());
             if (clrType == typeof(sbyte) || clrType == typeof(sbyte?)) return new Int8Series(field.Name, 0);
             if (clrType == typeof(byte) || clrType == typeof(byte?)) return new UInt8Series(field.Name, 0);
             if (clrType == typeof(short) || clrType == typeof(short?)) return new Int16Series(field.Name, 0);
@@ -164,30 +162,31 @@ namespace Glacier.Polaris.IO
             return Utf8StringSeries.FromStrings(field.Name, Array.Empty<string?>());
         }
 
-        private static ISeries? ConvertDataColumn(DataField field, DataColumn dataColumn, int rowCount)
+        private static async Task<ISeries?> ReadColumnAsSeriesAsync(
+            ParquetRowGroupReader rowGroupReader,
+            DataField field,
+            int rowCount,
+            CancellationToken cancellationToken)
         {
             var clrType = field.ClrType;
+            bool isNullable = field.IsNullable;
 
             if (clrType == typeof(int) || clrType == typeof(int?))
             {
                 var series = new Int32Series(field.Name, rowCount);
-                if (dataColumn.Data is int?[] nullableInts)
+                if (isNullable)
                 {
-                    var defLevels = dataColumn.DefinitionLevels;
+                    var buf = new int?[rowCount];
+                    await rowGroupReader.ReadAsync<int>(field, buf.AsMemory(), cancellationToken: cancellationToken).ConfigureAwait(false);
                     for (int j = 0; j < rowCount; j++)
                     {
-                        if (defLevels != null && defLevels[j] == 0)
-                            series.ValidityMask.SetNull(j);
-                        else
-                        {
-                            series.Memory.Span[j] = nullableInts[j] ?? 0;
-                            series.ValidityMask.SetValid(j);
-                        }
+                        if (buf[j].HasValue) { series.Memory.Span[j] = buf[j]!.Value; series.ValidityMask.SetValid(j); }
+                        else series.ValidityMask.SetNull(j);
                     }
                 }
-                else if (dataColumn.Data is int[] nonNullInts)
+                else
                 {
-                    nonNullInts.CopyTo(series.Memory);
+                    await rowGroupReader.ReadAsync<int>(field, series.Memory, cancellationToken: cancellationToken).ConfigureAwait(false);
                 }
                 return series;
             }
@@ -195,23 +194,19 @@ namespace Glacier.Polaris.IO
             if (clrType == typeof(long) || clrType == typeof(long?))
             {
                 var series = new Int64Series(field.Name, rowCount);
-                if (dataColumn.Data is long?[] nullableLongs)
+                if (isNullable)
                 {
-                    var defLevels = dataColumn.DefinitionLevels;
+                    var buf = new long?[rowCount];
+                    await rowGroupReader.ReadAsync<long>(field, buf.AsMemory(), cancellationToken: cancellationToken).ConfigureAwait(false);
                     for (int j = 0; j < rowCount; j++)
                     {
-                        if (defLevels != null && defLevels[j] == 0)
-                            series.ValidityMask.SetNull(j);
-                        else
-                        {
-                            series.Memory.Span[j] = nullableLongs[j] ?? 0;
-                            series.ValidityMask.SetValid(j);
-                        }
+                        if (buf[j].HasValue) { series.Memory.Span[j] = buf[j]!.Value; series.ValidityMask.SetValid(j); }
+                        else series.ValidityMask.SetNull(j);
                     }
                 }
-                else if (dataColumn.Data is long[] nonNullLongs)
+                else
                 {
-                    nonNullLongs.CopyTo(series.Memory);
+                    await rowGroupReader.ReadAsync<long>(field, series.Memory, cancellationToken: cancellationToken).ConfigureAwait(false);
                 }
                 return series;
             }
@@ -219,23 +214,19 @@ namespace Glacier.Polaris.IO
             if (clrType == typeof(double) || clrType == typeof(double?))
             {
                 var series = new Float64Series(field.Name, rowCount);
-                if (dataColumn.Data is double?[] nullableDoubles)
+                if (isNullable)
                 {
-                    var defLevels = dataColumn.DefinitionLevels;
+                    var buf = new double?[rowCount];
+                    await rowGroupReader.ReadAsync<double>(field, buf.AsMemory(), cancellationToken: cancellationToken).ConfigureAwait(false);
                     for (int j = 0; j < rowCount; j++)
                     {
-                        if (defLevels != null && defLevels[j] == 0)
-                            series.ValidityMask.SetNull(j);
-                        else
-                        {
-                            series.Memory.Span[j] = nullableDoubles[j] ?? 0;
-                            series.ValidityMask.SetValid(j);
-                        }
+                        if (buf[j].HasValue) { series.Memory.Span[j] = buf[j]!.Value; series.ValidityMask.SetValid(j); }
+                        else series.ValidityMask.SetNull(j);
                     }
                 }
-                else if (dataColumn.Data is double[] nonNullDoubles)
+                else
                 {
-                    nonNullDoubles.CopyTo(series.Memory);
+                    await rowGroupReader.ReadAsync<double>(field, series.Memory, cancellationToken: cancellationToken).ConfigureAwait(false);
                 }
                 return series;
             }
@@ -243,23 +234,19 @@ namespace Glacier.Polaris.IO
             if (clrType == typeof(float) || clrType == typeof(float?))
             {
                 var series = new Float32Series(field.Name, rowCount);
-                if (dataColumn.Data is float?[] nullableFloats)
+                if (isNullable)
                 {
-                    var defLevels = dataColumn.DefinitionLevels;
+                    var buf = new float?[rowCount];
+                    await rowGroupReader.ReadAsync<float>(field, buf.AsMemory(), cancellationToken: cancellationToken).ConfigureAwait(false);
                     for (int j = 0; j < rowCount; j++)
                     {
-                        if (defLevels != null && defLevels[j] == 0)
-                            series.ValidityMask.SetNull(j);
-                        else
-                        {
-                            series.Memory.Span[j] = nullableFloats[j] ?? 0f;
-                            series.ValidityMask.SetValid(j);
-                        }
+                        if (buf[j].HasValue) { series.Memory.Span[j] = buf[j]!.Value; series.ValidityMask.SetValid(j); }
+                        else series.ValidityMask.SetNull(j);
                     }
                 }
-                else if (dataColumn.Data is float[] nonNullFloats)
+                else
                 {
-                    nonNullFloats.CopyTo(series.Memory);
+                    await rowGroupReader.ReadAsync<float>(field, series.Memory, cancellationToken: cancellationToken).ConfigureAwait(false);
                 }
                 return series;
             }
@@ -267,80 +254,53 @@ namespace Glacier.Polaris.IO
             if (clrType == typeof(bool) || clrType == typeof(bool?))
             {
                 var series = new BooleanSeries(field.Name, rowCount);
-                if (dataColumn.Data is bool?[] nullableBools)
+                if (isNullable)
                 {
-                    var defLevels = dataColumn.DefinitionLevels;
+                    var buf = new bool?[rowCount];
+                    await rowGroupReader.ReadAsync<bool>(field, buf.AsMemory(), cancellationToken: cancellationToken).ConfigureAwait(false);
                     for (int j = 0; j < rowCount; j++)
                     {
-                        if (defLevels != null && defLevels[j] == 0)
-                            series.ValidityMask.SetNull(j);
-                        else
-                        {
-                            series.Memory.Span[j] = nullableBools[j] ?? false;
-                            series.ValidityMask.SetValid(j);
-                        }
+                        if (buf[j].HasValue) { series.Memory.Span[j] = buf[j]!.Value; series.ValidityMask.SetValid(j); }
+                        else series.ValidityMask.SetNull(j);
                     }
                 }
-                else if (dataColumn.Data is bool[] nonNullBools)
+                else
                 {
-                    nonNullBools.CopyTo(series.Memory);
+                    await rowGroupReader.ReadAsync<bool>(field, series.Memory, cancellationToken: cancellationToken).ConfigureAwait(false);
                 }
                 return series;
             }
 
-            if (clrType == typeof(string))
+            if (clrType == typeof(string) || clrType == typeof(ReadOnlyMemory<char>) || clrType == typeof(ReadOnlyMemory<char>?))
             {
-                if (dataColumn.Data is string?[] strArray)
-                {
-                    var defLevels = dataColumn.DefinitionLevels;
-                    if (defLevels != null)
-                    {
-                        var normalized = new string?[rowCount];
-                        for (int j = 0; j < rowCount; j++)
-                            normalized[j] = defLevels[j] == 0 ? null : strArray[j];
-                        return Utf8StringSeries.FromStrings(field.Name, normalized);
-                    }
-                    return Utf8StringSeries.FromStrings(field.Name, strArray);
-                }
-                return null;
+                var buf = new string?[rowCount];
+                await rowGroupReader.ReadAsync(field, buf.AsMemory()!, cancellationToken: cancellationToken).ConfigureAwait(false);
+                return Utf8StringSeries.FromStrings(field.Name, buf);
             }
 
-            if (clrType == typeof(byte[]))
+            if (clrType == typeof(byte[]) || clrType == typeof(ReadOnlyMemory<byte>) || clrType == typeof(ReadOnlyMemory<byte>?))
             {
-                if (dataColumn.Data is byte[]?[] byteArrays)
-                {
-                    var defLevels = dataColumn.DefinitionLevels;
-                    var normalized = new byte[]?[rowCount];
-                    for (int j = 0; j < rowCount; j++)
-                    {
-                        if ((defLevels != null && defLevels[j] == 0) || byteArrays[j] == null)
-                            normalized[j] = null;
-                        else
-                            normalized[j] = byteArrays[j];
-                    }
-                    return new BinarySeries(field.Name, normalized);
-                }
-                return null;
+                var buf = new byte[]?[rowCount];
+                await rowGroupReader.ReadAsync(field, buf.AsMemory()!, cancellationToken: cancellationToken).ConfigureAwait(false);
+                return new BinarySeries(field.Name, buf);
             }
 
             if (clrType == typeof(sbyte) || clrType == typeof(sbyte?))
             {
                 var series = new Int8Series(field.Name, rowCount);
-                if (dataColumn.Data is sbyte?[] nullableSbytes)
+                if (isNullable)
                 {
+                    var buf = new sbyte?[rowCount];
+                    await rowGroupReader.ReadAsync<sbyte>(field, buf.AsMemory(), cancellationToken: cancellationToken).ConfigureAwait(false);
                     for (int j = 0; j < rowCount; j++)
                     {
-                        if (nullableSbytes[j].HasValue)
-                        {
-                            series.Memory.Span[j] = nullableSbytes[j]!.Value;
-                            series.ValidityMask.SetValid(j);
-                        }
+                        if (buf[j].HasValue) { series.Memory.Span[j] = buf[j]!.Value; series.ValidityMask.SetValid(j); }
                         else series.ValidityMask.SetNull(j);
                     }
                 }
-                else if (dataColumn.Data is sbyte[] nonNullSbytes)
+                else
                 {
-                    nonNullSbytes.CopyTo(series.Memory);
+                    await rowGroupReader.ReadAsync<sbyte>(field, series.Memory, cancellationToken: cancellationToken).ConfigureAwait(false);
                 }
                 return series;
             }
@@ -348,21 +308,19 @@ namespace Glacier.Polaris.IO
             if (clrType == typeof(byte) || clrType == typeof(byte?))
             {
                 var series = new UInt8Series(field.Name, rowCount);
-                if (dataColumn.Data is byte?[] nullableBytes)
+                if (isNullable)
                 {
+                    var buf = new byte?[rowCount];
+                    await rowGroupReader.ReadAsync<byte>(field, buf.AsMemory(), cancellationToken: cancellationToken).ConfigureAwait(false);
                     for (int j = 0; j < rowCount; j++)
                     {
-                        if (nullableBytes[j].HasValue)
-                        {
-                            series.Memory.Span[j] = nullableBytes[j]!.Value;
-                            series.ValidityMask.SetValid(j);
-                        }
+                        if (buf[j].HasValue) { series.Memory.Span[j] = buf[j]!.Value; series.ValidityMask.SetValid(j); }
                         else series.ValidityMask.SetNull(j);
                     }
                 }
-                else if (dataColumn.Data is byte[] nonNullBytes)
+                else
                 {
-                    nonNullBytes.CopyTo(series.Memory);
+                    await rowGroupReader.ReadAsync<byte>(field, series.Memory, cancellationToken: cancellationToken).ConfigureAwait(false);
                 }
                 return series;
             }
@@ -370,21 +328,19 @@ namespace Glacier.Polaris.IO
             if (clrType == typeof(short) || clrType == typeof(short?))
             {
                 var series = new Int16Series(field.Name, rowCount);
-                if (dataColumn.Data is short?[] nullableShorts)
+                if (isNullable)
                 {
+                    var buf = new short?[rowCount];
+                    await rowGroupReader.ReadAsync<short>(field, buf.AsMemory(), cancellationToken: cancellationToken).ConfigureAwait(false);
                     for (int j = 0; j < rowCount; j++)
                     {
-                        if (nullableShorts[j].HasValue)
-                        {
-                            series.Memory.Span[j] = nullableShorts[j]!.Value;
-                            series.ValidityMask.SetValid(j);
-                        }
+                        if (buf[j].HasValue) { series.Memory.Span[j] = buf[j]!.Value; series.ValidityMask.SetValid(j); }
                         else series.ValidityMask.SetNull(j);
                     }
                 }
-                else if (dataColumn.Data is short[] nonNullShorts)
+                else
                 {
-                    nonNullShorts.CopyTo(series.Memory);
+                    await rowGroupReader.ReadAsync<short>(field, series.Memory, cancellationToken: cancellationToken).ConfigureAwait(false);
                 }
                 return series;
             }
@@ -392,21 +348,19 @@ namespace Glacier.Polaris.IO
             if (clrType == typeof(ushort) || clrType == typeof(ushort?))
             {
                 var series = new UInt16Series(field.Name, rowCount);
-                if (dataColumn.Data is ushort?[] nullableUshorts)
+                if (isNullable)
                 {
+                    var buf = new ushort?[rowCount];
+                    await rowGroupReader.ReadAsync<ushort>(field, buf.AsMemory(), cancellationToken: cancellationToken).ConfigureAwait(false);
                     for (int j = 0; j < rowCount; j++)
                     {
-                        if (nullableUshorts[j].HasValue)
-                        {
-                            series.Memory.Span[j] = nullableUshorts[j]!.Value;
-                            series.ValidityMask.SetValid(j);
-                        }
+                        if (buf[j].HasValue) { series.Memory.Span[j] = buf[j]!.Value; series.ValidityMask.SetValid(j); }
                         else series.ValidityMask.SetNull(j);
                     }
                 }
-                else if (dataColumn.Data is ushort[] nonNullUshorts)
+                else
                 {
-                    nonNullUshorts.CopyTo(series.Memory);
+                    await rowGroupReader.ReadAsync<ushort>(field, series.Memory, cancellationToken: cancellationToken).ConfigureAwait(false);
                 }
                 return series;
             }
@@ -414,21 +368,19 @@ namespace Glacier.Polaris.IO
             if (clrType == typeof(uint) || clrType == typeof(uint?))
             {
                 var series = new UInt32Series(field.Name, rowCount);
-                if (dataColumn.Data is uint?[] nullableUints)
+                if (isNullable)
                 {
+                    var buf = new uint?[rowCount];
+                    await rowGroupReader.ReadAsync<uint>(field, buf.AsMemory(), cancellationToken: cancellationToken).ConfigureAwait(false);
                     for (int j = 0; j < rowCount; j++)
                     {
-                        if (nullableUints[j].HasValue)
-                        {
-                            series.Memory.Span[j] = nullableUints[j]!.Value;
-                            series.ValidityMask.SetValid(j);
-                        }
+                        if (buf[j].HasValue) { series.Memory.Span[j] = buf[j]!.Value; series.ValidityMask.SetValid(j); }
                         else series.ValidityMask.SetNull(j);
                     }
                 }
-                else if (dataColumn.Data is uint[] nonNullUints)
+                else
                 {
-                    nonNullUints.CopyTo(series.Memory);
+                    await rowGroupReader.ReadAsync<uint>(field, series.Memory, cancellationToken: cancellationToken).ConfigureAwait(false);
                 }
                 return series;
             }
@@ -436,21 +388,19 @@ namespace Glacier.Polaris.IO
             if (clrType == typeof(ulong) || clrType == typeof(ulong?))
             {
                 var series = new UInt64Series(field.Name, rowCount);
-                if (dataColumn.Data is ulong?[] nullableUlongs)
+                if (isNullable)
                 {
+                    var buf = new ulong?[rowCount];
+                    await rowGroupReader.ReadAsync<ulong>(field, buf.AsMemory(), cancellationToken: cancellationToken).ConfigureAwait(false);
                     for (int j = 0; j < rowCount; j++)
                     {
-                        if (nullableUlongs[j].HasValue)
-                        {
-                            series.Memory.Span[j] = nullableUlongs[j]!.Value;
-                            series.ValidityMask.SetValid(j);
-                        }
+                        if (buf[j].HasValue) { series.Memory.Span[j] = buf[j]!.Value; series.ValidityMask.SetValid(j); }
                         else series.ValidityMask.SetNull(j);
                     }
                 }
-                else if (dataColumn.Data is ulong[] nonNullUlongs)
+                else
                 {
-                    nonNullUlongs.CopyTo(series.Memory);
+                    await rowGroupReader.ReadAsync<ulong>(field, series.Memory, cancellationToken: cancellationToken).ConfigureAwait(false);
                 }
                 return series;
             }
@@ -459,30 +409,26 @@ namespace Glacier.Polaris.IO
             {
                 var series = new DatetimeSeries(field.Name, rowCount);
                 var epoch = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
-                if (dataColumn.Data is DateTime?[] nullableDates)
+                if (isNullable)
                 {
-                    var defLevels = dataColumn.DefinitionLevels;
+                    var buf = new DateTime?[rowCount];
+                    await rowGroupReader.ReadAsync<DateTime>(field, buf.AsMemory(), cancellationToken: cancellationToken).ConfigureAwait(false);
                     for (int j = 0; j < rowCount; j++)
                     {
-                        if (defLevels != null && defLevels[j] == 0)
-                            series.ValidityMask.SetNull(j);
-                        else if (nullableDates[j].HasValue)
+                        if (buf[j].HasValue)
                         {
-                            series.Memory.Span[j] = (nullableDates[j]!.Value.ToUniversalTime().Ticks - epoch.Ticks) / 10;
+                            series.Memory.Span[j] = (buf[j]!.Value.ToUniversalTime().Ticks - epoch.Ticks) / 10;
                             series.ValidityMask.SetValid(j);
                         }
-                        else
-                        {
-                            series.ValidityMask.SetNull(j);
-                        }
+                        else series.ValidityMask.SetNull(j);
                     }
                 }
-                else if (dataColumn.Data is DateTime[] nonNullDates)
+                else
                 {
+                    var buf = new DateTime[rowCount];
+                    await rowGroupReader.ReadAsync<DateTime>(field, buf.AsMemory(), cancellationToken: cancellationToken).ConfigureAwait(false);
                     for (int j = 0; j < rowCount; j++)
-                    {
-                        series.Memory.Span[j] = (nonNullDates[j].ToUniversalTime().Ticks - epoch.Ticks) / 10;
-                    }
+                        series.Memory.Span[j] = (buf[j].ToUniversalTime().Ticks - epoch.Ticks) / 10;
                 }
                 return series;
             }
@@ -491,27 +437,26 @@ namespace Glacier.Polaris.IO
             {
                 var series = new DatetimeSeries(field.Name, rowCount);
                 var epoch = new DateTimeOffset(1970, 1, 1, 0, 0, 0, TimeSpan.Zero);
-                if (dataColumn.Data is DateTimeOffset?[] nullableOffsets)
+                if (isNullable)
                 {
+                    var buf = new DateTimeOffset?[rowCount];
+                    await rowGroupReader.ReadAsync<DateTimeOffset>(field, buf.AsMemory(), cancellationToken: cancellationToken).ConfigureAwait(false);
                     for (int j = 0; j < rowCount; j++)
                     {
-                        if (nullableOffsets[j].HasValue)
+                        if (buf[j].HasValue)
                         {
-                            series.Memory.Span[j] = (nullableOffsets[j]!.Value.ToUniversalTime().Ticks - epoch.Ticks) / 10;
+                            series.Memory.Span[j] = (buf[j]!.Value.ToUniversalTime().Ticks - epoch.Ticks) / 10;
                             series.ValidityMask.SetValid(j);
                         }
-                        else
-                        {
-                            series.ValidityMask.SetNull(j);
-                        }
+                        else series.ValidityMask.SetNull(j);
                     }
                 }
-                else if (dataColumn.Data is DateTimeOffset[] nonNullOffsets)
+                else
                 {
+                    var buf = new DateTimeOffset[rowCount];
+                    await rowGroupReader.ReadAsync<DateTimeOffset>(field, buf.AsMemory(), cancellationToken: cancellationToken).ConfigureAwait(false);
                     for (int j = 0; j < rowCount; j++)
-                    {
-                        series.Memory.Span[j] = (nonNullOffsets[j].ToUniversalTime().Ticks - epoch.Ticks) / 10;
-                    }
+                        series.Memory.Span[j] = (buf[j].ToUniversalTime().Ticks - epoch.Ticks) / 10;
                 }
                 return series;
             }
@@ -520,28 +465,26 @@ namespace Glacier.Polaris.IO
             {
                 var series = new DateSeries(field.Name, rowCount);
                 var epoch = new DateOnly(1970, 1, 1);
-                if (dataColumn.Data is DateOnly?[] nullableDates)
+                if (isNullable)
                 {
-                    var defLevels = dataColumn.DefinitionLevels;
+                    var buf = new DateOnly?[rowCount];
+                    await rowGroupReader.ReadAsync<DateOnly>(field, buf.AsMemory(), cancellationToken: cancellationToken).ConfigureAwait(false);
                     for (int j = 0; j < rowCount; j++)
                     {
-                        if ((defLevels != null && defLevels[j] == 0) || !nullableDates[j].HasValue)
+                        if (buf[j].HasValue)
                         {
-                            series.ValidityMask.SetNull(j);
-                        }
-                        else
-                        {
-                            series.Memory.Span[j] = nullableDates[j]!.Value.DayNumber - epoch.DayNumber;
+                            series.Memory.Span[j] = buf[j]!.Value.DayNumber - epoch.DayNumber;
                             series.ValidityMask.SetValid(j);
                         }
+                        else series.ValidityMask.SetNull(j);
                     }
                 }
-                else if (dataColumn.Data is DateOnly[] nonNullDates)
+                else
                 {
+                    var buf = new DateOnly[rowCount];
+                    await rowGroupReader.ReadAsync<DateOnly>(field, buf.AsMemory(), cancellationToken: cancellationToken).ConfigureAwait(false);
                     for (int j = 0; j < rowCount; j++)
-                    {
-                        series.Memory.Span[j] = nonNullDates[j].DayNumber - epoch.DayNumber;
-                    }
+                        series.Memory.Span[j] = buf[j].DayNumber - epoch.DayNumber;
                 }
                 return series;
             }
@@ -549,22 +492,19 @@ namespace Glacier.Polaris.IO
             if (clrType == typeof(decimal) || clrType == typeof(decimal?))
             {
                 var series = new DecimalSeries(field.Name, rowCount);
-                if (dataColumn.Data is decimal?[] nullableDecs)
+                if (isNullable)
                 {
+                    var buf = new decimal?[rowCount];
+                    await rowGroupReader.ReadAsync<decimal>(field, buf.AsMemory(), cancellationToken: cancellationToken).ConfigureAwait(false);
                     for (int j = 0; j < rowCount; j++)
                     {
-                        if (nullableDecs[j].HasValue)
-                        {
-                            series.Memory.Span[j] = nullableDecs[j]!.Value;
-                            series.ValidityMask.SetValid(j);
-                        }
-                        else
-                            series.ValidityMask.SetNull(j);
+                        if (buf[j].HasValue) { series.Memory.Span[j] = buf[j]!.Value; series.ValidityMask.SetValid(j); }
+                        else series.ValidityMask.SetNull(j);
                     }
                 }
-                else if (dataColumn.Data is decimal[] nonNullDecs)
+                else
                 {
-                    nonNullDecs.CopyTo(series.Memory);
+                    await rowGroupReader.ReadAsync<decimal>(field, series.Memory, cancellationToken: cancellationToken).ConfigureAwait(false);
                 }
                 return series;
             }
@@ -572,27 +512,22 @@ namespace Glacier.Polaris.IO
             if (clrType == typeof(TimeSpan) || clrType == typeof(TimeSpan?))
             {
                 var series = new DurationSeries(field.Name, rowCount);
-                if (dataColumn.Data is TimeSpan?[] nullableTimes)
+                if (isNullable)
                 {
+                    var buf = new TimeSpan?[rowCount];
+                    await rowGroupReader.ReadAsync<TimeSpan>(field, buf.AsMemory(), cancellationToken: cancellationToken).ConfigureAwait(false);
                     for (int j = 0; j < rowCount; j++)
                     {
-                        if (nullableTimes[j].HasValue)
-                        {
-                            series.Memory.Span[j] = nullableTimes[j]!.Value.Ticks * 100;
-                            series.ValidityMask.SetValid(j);
-                        }
-                        else
-                        {
-                            series.ValidityMask.SetNull(j);
-                        }
+                        if (buf[j].HasValue) { series.Memory.Span[j] = buf[j]!.Value.Ticks * 100; series.ValidityMask.SetValid(j); }
+                        else series.ValidityMask.SetNull(j);
                     }
                 }
-                else if (dataColumn.Data is TimeSpan[] nonNullTimes)
+                else
                 {
+                    var buf = new TimeSpan[rowCount];
+                    await rowGroupReader.ReadAsync<TimeSpan>(field, buf.AsMemory(), cancellationToken: cancellationToken).ConfigureAwait(false);
                     for (int j = 0; j < rowCount; j++)
-                    {
-                        series.Memory.Span[j] = nonNullTimes[j].Ticks * 100;
-                    }
+                        series.Memory.Span[j] = buf[j].Ticks * 100;
                 }
                 return series;
             }

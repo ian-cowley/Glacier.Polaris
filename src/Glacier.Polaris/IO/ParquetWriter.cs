@@ -9,7 +9,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using Glacier.Polaris.Data;
 using Parquet;
-using Parquet.Data;
 using Parquet.Schema;
 
 namespace Glacier.Polaris.IO
@@ -33,7 +32,7 @@ namespace Glacier.Polaris.IO
                 if (colCount == 0)
                 {
                     var emptySchema = new ParquetSchema();
-                    using var emptyWriter = await Parquet.ParquetWriter.CreateAsync(emptySchema, fileStream, cancellationToken: ct).ConfigureAwait(false);
+                    await using var emptyWriter = await Parquet.ParquetWriter.CreateAsync(emptySchema, fileStream, cancellationToken: ct).ConfigureAwait(false);
                     return;
                 }
 
@@ -43,7 +42,7 @@ namespace Glacier.Polaris.IO
                     var (field, _) = CreateParquetColumn(col, forceNullable: false);
                     emptyFields.Add(field);
                 }
-                using var schemaWriter = await Parquet.ParquetWriter.CreateAsync(new ParquetSchema(emptyFields), fileStream, cancellationToken: ct).ConfigureAwait(false);
+                await using var schemaWriter = await Parquet.ParquetWriter.CreateAsync(new ParquetSchema(emptyFields), fileStream, cancellationToken: ct).ConfigureAwait(false);
                 return;
             }
 
@@ -60,20 +59,14 @@ namespace Glacier.Polaris.IO
 
             var schema = new ParquetSchema(dataFields);
 
-            using var writer = await Parquet.ParquetWriter.CreateAsync(schema, fileStream, cancellationToken: ct).ConfigureAwait(false);
+            await using var writer = await Parquet.ParquetWriter.CreateAsync(schema, fileStream, cancellationToken: ct).ConfigureAwait(false);
 
             // Write as a single row group
             using var rowGroup = writer.CreateRowGroup();
 
-            var dataColumns = new DataColumn[colCount];
-            System.Threading.Tasks.Parallel.For(0, colCount, i =>
-            {
-                dataColumns[i] = new DataColumn(dataFields[i], fieldData[i].GetValues(rowCount));
-            });
-
             for (int i = 0; i < colCount; i++)
             {
-                await rowGroup.WriteColumnAsync(dataColumns[i], ct).ConfigureAwait(false);
+                await fieldData[i].WriteAsync(rowGroup, dataFields[i], rowCount, ct).ConfigureAwait(false);
             }
         }
 
@@ -119,28 +112,25 @@ namespace Glacier.Polaris.IO
                         fieldData[i] = data;
                     }
 
-                    var dataColumns = new DataColumn[colCount];
-                    System.Threading.Tasks.Parallel.For(0, colCount, i =>
-                    {
-                        dataColumns[i] = new DataColumn(dataFields![i], fieldData[i].GetValues(rowCount));
-                    });
-
                     using var rowGroup = writer.CreateRowGroup();
                     for (int i = 0; i < colCount; i++)
                     {
-                        await rowGroup.WriteColumnAsync(dataColumns[i], ct).ConfigureAwait(false);
+                        await fieldData[i].WriteAsync(rowGroup, dataFields![i], rowCount, ct).ConfigureAwait(false);
                     }
                 }
 
                 if (writer == null)
                 {
                     var emptySchema = new ParquetSchema();
-                    using var emptyWriter = await Parquet.ParquetWriter.CreateAsync(emptySchema, fileStream, cancellationToken: ct).ConfigureAwait(false);
+                    await using var emptyWriter = await Parquet.ParquetWriter.CreateAsync(emptySchema, fileStream, cancellationToken: ct).ConfigureAwait(false);
                 }
             }
             finally
             {
-                writer?.Dispose();
+                if (writer != null)
+                {
+                    await writer.DisposeAsync().ConfigureAwait(false);
+                }
             }
         }
 
@@ -399,7 +389,7 @@ namespace Glacier.Polaris.IO
 
         private abstract class ColData
         {
-            public abstract Array GetValues(int length);
+            public abstract Task WriteAsync(ParquetRowGroupWriter rowGroup, DataField field, int length, CancellationToken ct);
         }
 
         private sealed class Int32ColData : ColData
@@ -407,12 +397,12 @@ namespace Glacier.Polaris.IO
             private readonly Int32Series _s;
             public Int32ColData(Int32Series s) => _s = s;
 
-            public override Array GetValues(int length)
+            public override Task WriteAsync(ParquetRowGroupWriter rowGroup, DataField field, int length, CancellationToken ct)
             {
                 var result = new int?[length];
                 for (int i = 0; i < length; i++)
                     result[i] = _s.ValidityMask.IsNull(i) ? null : _s.Memory.Span[i];
-                return result;
+                return rowGroup.WriteAsync<int>(field, result.AsMemory(), cancellationToken: ct);
             }
         }
 
@@ -421,12 +411,12 @@ namespace Glacier.Polaris.IO
             private readonly Int64Series _s;
             public Int64ColData(Int64Series s) => _s = s;
 
-            public override Array GetValues(int length)
+            public override Task WriteAsync(ParquetRowGroupWriter rowGroup, DataField field, int length, CancellationToken ct)
             {
                 var result = new long?[length];
                 for (int i = 0; i < length; i++)
                     result[i] = _s.ValidityMask.IsNull(i) ? null : _s.Memory.Span[i];
-                return result;
+                return rowGroup.WriteAsync<long>(field, result.AsMemory(), cancellationToken: ct);
             }
         }
 
@@ -435,12 +425,12 @@ namespace Glacier.Polaris.IO
             private readonly Float64Series _s;
             public Float64ColData(Float64Series s) => _s = s;
 
-            public override Array GetValues(int length)
+            public override Task WriteAsync(ParquetRowGroupWriter rowGroup, DataField field, int length, CancellationToken ct)
             {
                 var result = new double?[length];
                 for (int i = 0; i < length; i++)
                     result[i] = _s.ValidityMask.IsNull(i) ? null : _s.Memory.Span[i];
-                return result;
+                return rowGroup.WriteAsync<double>(field, result.AsMemory(), cancellationToken: ct);
             }
         }
 
@@ -449,12 +439,12 @@ namespace Glacier.Polaris.IO
             private readonly Float32Series _s;
             public Float32ColData(Float32Series s) => _s = s;
 
-            public override Array GetValues(int length)
+            public override Task WriteAsync(ParquetRowGroupWriter rowGroup, DataField field, int length, CancellationToken ct)
             {
                 var result = new float?[length];
                 for (int i = 0; i < length; i++)
                     result[i] = _s.ValidityMask.IsNull(i) ? null : _s.Memory.Span[i];
-                return result;
+                return rowGroup.WriteAsync<float>(field, result.AsMemory(), cancellationToken: ct);
             }
         }
 
@@ -463,12 +453,12 @@ namespace Glacier.Polaris.IO
             private readonly Utf8StringSeries _s;
             public StringColData(Utf8StringSeries s) => _s = s;
 
-            public override Array GetValues(int length)
+            public override Task WriteAsync(ParquetRowGroupWriter rowGroup, DataField field, int length, CancellationToken ct)
             {
                 var result = new string?[length];
                 for (int i = 0; i < length; i++)
                     result[i] = _s.ValidityMask.IsNull(i) ? null : _s.GetString(i);
-                return result;
+                return rowGroup.WriteAsync(field, result!);
             }
         }
 
@@ -477,12 +467,12 @@ namespace Glacier.Polaris.IO
             private readonly BooleanSeries _s;
             public BoolColData(BooleanSeries s) => _s = s;
 
-            public override Array GetValues(int length)
+            public override Task WriteAsync(ParquetRowGroupWriter rowGroup, DataField field, int length, CancellationToken ct)
             {
                 var result = new bool?[length];
                 for (int i = 0; i < length; i++)
                     result[i] = _s.ValidityMask.IsNull(i) ? null : _s.Memory.Span[i];
-                return result;
+                return rowGroup.WriteAsync<bool>(field, result.AsMemory(), cancellationToken: ct);
             }
         }
 
@@ -502,7 +492,7 @@ namespace Glacier.Polaris.IO
             private readonly DateSeries _s;
             public DateColData(DateSeries s) => _s = s;
 
-            public override Array GetValues(int length)
+            public override Task WriteAsync(ParquetRowGroupWriter rowGroup, DataField field, int length, CancellationToken ct)
             {
                 var result = new DateOnly?[length];
                 for (int i = 0; i < length; i++)
@@ -511,7 +501,7 @@ namespace Glacier.Polaris.IO
                         ? null
                         : UnixDaysToDateOnly(_s.Memory.Span[i]);
                 }
-                return result;
+                return rowGroup.WriteAsync<DateOnly>(field, result.AsMemory(), cancellationToken: ct);
             }
         }
 
@@ -520,7 +510,7 @@ namespace Glacier.Polaris.IO
             private readonly DatetimeSeries _s;
             public DatetimeColData(DatetimeSeries s) => _s = s;
 
-            public override Array GetValues(int length)
+            public override Task WriteAsync(ParquetRowGroupWriter rowGroup, DataField field, int length, CancellationToken ct)
             {
                 var result = new DateTime?[length];
                 for (int i = 0; i < length; i++)
@@ -534,7 +524,7 @@ namespace Glacier.Polaris.IO
                         result[i] = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddTicks(_s.Memory.Span[i] * 10);
                     }
                 }
-                return result;
+                return rowGroup.WriteAsync<DateTime>(field, result.AsMemory(), cancellationToken: ct);
             }
         }
 
@@ -543,12 +533,12 @@ namespace Glacier.Polaris.IO
             private readonly DecimalSeries _s;
             public DecimalColData(DecimalSeries s) => _s = s;
 
-            public override Array GetValues(int length)
+            public override Task WriteAsync(ParquetRowGroupWriter rowGroup, DataField field, int length, CancellationToken ct)
             {
                 var result = new decimal?[length];
                 for (int i = 0; i < length; i++)
                     result[i] = _s.ValidityMask.IsNull(i) ? null : _s.GetValue(i);
-                return result;
+                return rowGroup.WriteAsync<decimal>(field, result.AsMemory(), cancellationToken: ct);
             }
         }
 
@@ -557,7 +547,7 @@ namespace Glacier.Polaris.IO
             private readonly TimeSeries _s;
             public TimeColData(TimeSeries s) => _s = s;
 
-            public override Array GetValues(int length)
+            public override Task WriteAsync(ParquetRowGroupWriter rowGroup, DataField field, int length, CancellationToken ct)
             {
                 var result = new TimeSpan?[length];
                 for (int i = 0; i < length; i++)
@@ -572,7 +562,7 @@ namespace Glacier.Polaris.IO
                         result[i] = new TimeSpan(nanos / 100);
                     }
                 }
-                return result;
+                return rowGroup.WriteAsync<TimeSpan>(field, result.AsMemory(), cancellationToken: ct);
             }
         }
 
@@ -581,7 +571,7 @@ namespace Glacier.Polaris.IO
             private readonly DurationSeries _s;
             public DurationColData(DurationSeries s) => _s = s;
 
-            public override Array GetValues(int length)
+            public override Task WriteAsync(ParquetRowGroupWriter rowGroup, DataField field, int length, CancellationToken ct)
             {
                 var result = new TimeSpan?[length];
                 for (int i = 0; i < length; i++)
@@ -595,7 +585,7 @@ namespace Glacier.Polaris.IO
                         result[i] = TimeSpan.FromTicks(_s.Memory.Span[i] / 100);
                     }
                 }
-                return result;
+                return rowGroup.WriteAsync<TimeSpan>(field, result.AsMemory(), cancellationToken: ct);
             }
         }
 
@@ -603,47 +593,52 @@ namespace Glacier.Polaris.IO
         {
             private readonly Int32Series _s;
             public NonNullInt32ColData(Int32Series s) => _s = s;
-            public override Array GetValues(int length) => _s.Memory.Span.Slice(0, length).ToArray();
+            public override Task WriteAsync(ParquetRowGroupWriter rowGroup, DataField field, int length, CancellationToken ct)
+                => rowGroup.WriteAsync<int>(field, _s.Memory.Slice(0, length), cancellationToken: ct);
         }
 
         private sealed class NonNullInt64ColData : ColData
         {
             private readonly Int64Series _s;
             public NonNullInt64ColData(Int64Series s) => _s = s;
-            public override Array GetValues(int length) => _s.Memory.Span.Slice(0, length).ToArray();
+            public override Task WriteAsync(ParquetRowGroupWriter rowGroup, DataField field, int length, CancellationToken ct)
+                => rowGroup.WriteAsync<long>(field, _s.Memory.Slice(0, length), cancellationToken: ct);
         }
 
         private sealed class NonNullFloat64ColData : ColData
         {
             private readonly Float64Series _s;
             public NonNullFloat64ColData(Float64Series s) => _s = s;
-            public override Array GetValues(int length) => _s.Memory.Span.Slice(0, length).ToArray();
+            public override Task WriteAsync(ParquetRowGroupWriter rowGroup, DataField field, int length, CancellationToken ct)
+                => rowGroup.WriteAsync<double>(field, _s.Memory.Slice(0, length), cancellationToken: ct);
         }
 
         private sealed class NonNullFloat32ColData : ColData
         {
             private readonly Float32Series _s;
             public NonNullFloat32ColData(Float32Series s) => _s = s;
-            public override Array GetValues(int length) => _s.Memory.Span.Slice(0, length).ToArray();
+            public override Task WriteAsync(ParquetRowGroupWriter rowGroup, DataField field, int length, CancellationToken ct)
+                => rowGroup.WriteAsync<float>(field, _s.Memory.Slice(0, length), cancellationToken: ct);
         }
 
         private sealed class NonNullBoolColData : ColData
         {
             private readonly BooleanSeries _s;
             public NonNullBoolColData(BooleanSeries s) => _s = s;
-            public override Array GetValues(int length) => _s.Memory.Span.Slice(0, length).ToArray();
+            public override Task WriteAsync(ParquetRowGroupWriter rowGroup, DataField field, int length, CancellationToken ct)
+                => rowGroup.WriteAsync<bool>(field, _s.Memory.Slice(0, length), cancellationToken: ct);
         }
 
         private sealed class NonNullStringColData : ColData
         {
             private readonly Utf8StringSeries _s;
             public NonNullStringColData(Utf8StringSeries s) => _s = s;
-            public override Array GetValues(int length)
+            public override Task WriteAsync(ParquetRowGroupWriter rowGroup, DataField field, int length, CancellationToken ct)
             {
                 var result = new string[length];
                 for (int i = 0; i < length; i++)
                     result[i] = _s.GetString(i) ?? string.Empty;
-                return result;
+                return rowGroup.WriteAsync(field, result);
             }
         }
 
@@ -651,14 +646,14 @@ namespace Glacier.Polaris.IO
         {
             private readonly DateSeries _s;
             public NonNullDateColData(DateSeries s) => _s = s;
-            public override Array GetValues(int length)
+            public override Task WriteAsync(ParquetRowGroupWriter rowGroup, DataField field, int length, CancellationToken ct)
             {
                 var result = new DateOnly[length];
                 for (int i = 0; i < length; i++)
                 {
                     result[i] = UnixDaysToDateOnly(_s.Memory.Span[i]);
                 }
-                return result;
+                return rowGroup.WriteAsync<DateOnly>(field, result.AsMemory(), cancellationToken: ct);
             }
         }
 
@@ -666,14 +661,14 @@ namespace Glacier.Polaris.IO
         {
             private readonly DatetimeSeries _s;
             public NonNullDatetimeColData(DatetimeSeries s) => _s = s;
-            public override Array GetValues(int length)
+            public override Task WriteAsync(ParquetRowGroupWriter rowGroup, DataField field, int length, CancellationToken ct)
             {
                 var result = new DateTime[length];
                 for (int i = 0; i < length; i++)
                 {
                     result[i] = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddTicks(_s.Memory.Span[i] * 10);
                 }
-                return result;
+                return rowGroup.WriteAsync<DateTime>(field, result.AsMemory(), cancellationToken: ct);
             }
         }
 
@@ -681,12 +676,12 @@ namespace Glacier.Polaris.IO
         {
             private readonly DecimalSeries _s;
             public NonNullDecimalColData(DecimalSeries s) => _s = s;
-            public override Array GetValues(int length)
+            public override Task WriteAsync(ParquetRowGroupWriter rowGroup, DataField field, int length, CancellationToken ct)
             {
                 var result = new decimal[length];
                 for (int i = 0; i < length; i++)
                     result[i] = _s.GetValue(i) ?? 0m;
-                return result;
+                return rowGroup.WriteAsync<decimal>(field, result.AsMemory(), cancellationToken: ct);
             }
         }
 
@@ -694,7 +689,7 @@ namespace Glacier.Polaris.IO
         {
             private readonly TimeSeries _s;
             public NonNullTimeColData(TimeSeries s) => _s = s;
-            public override Array GetValues(int length)
+            public override Task WriteAsync(ParquetRowGroupWriter rowGroup, DataField field, int length, CancellationToken ct)
             {
                 var result = new TimeSpan[length];
                 for (int i = 0; i < length; i++)
@@ -702,7 +697,7 @@ namespace Glacier.Polaris.IO
                     long nanos = _s.Memory.Span[i];
                     result[i] = new TimeSpan(nanos / 100);
                 }
-                return result;
+                return rowGroup.WriteAsync<TimeSpan>(field, result.AsMemory(), cancellationToken: ct);
             }
         }
 
@@ -710,14 +705,14 @@ namespace Glacier.Polaris.IO
         {
             private readonly DurationSeries _s;
             public NonNullDurationColData(DurationSeries s) => _s = s;
-            public override Array GetValues(int length)
+            public override Task WriteAsync(ParquetRowGroupWriter rowGroup, DataField field, int length, CancellationToken ct)
             {
                 var result = new TimeSpan[length];
                 for (int i = 0; i < length; i++)
                 {
                     result[i] = TimeSpan.FromTicks(_s.Memory.Span[i] / 100);
                 }
-                return result;
+                return rowGroup.WriteAsync<TimeSpan>(field, result.AsMemory(), cancellationToken: ct);
             }
         }
 
@@ -725,12 +720,12 @@ namespace Glacier.Polaris.IO
         {
             private readonly UInt64Series _s;
             public UInt64ColData(UInt64Series s) => _s = s;
-            public override Array GetValues(int length)
+            public override Task WriteAsync(ParquetRowGroupWriter rowGroup, DataField field, int length, CancellationToken ct)
             {
                 var result = new ulong?[length];
                 for (int i = 0; i < length; i++)
                     result[i] = _s.ValidityMask.IsNull(i) ? null : _s.Memory.Span[i];
-                return result;
+                return rowGroup.WriteAsync<ulong>(field, result.AsMemory(), cancellationToken: ct);
             }
         }
 
@@ -738,19 +733,20 @@ namespace Glacier.Polaris.IO
         {
             private readonly UInt64Series _s;
             public NonNullUInt64ColData(UInt64Series s) => _s = s;
-            public override Array GetValues(int length) => _s.Memory.Span.Slice(0, length).ToArray();
+            public override Task WriteAsync(ParquetRowGroupWriter rowGroup, DataField field, int length, CancellationToken ct)
+                => rowGroup.WriteAsync<ulong>(field, _s.Memory.Slice(0, length), cancellationToken: ct);
         }
 
         private sealed class BinaryColData : ColData
         {
             private readonly BinarySeries _s;
             public BinaryColData(BinarySeries s) => _s = s;
-            public override Array GetValues(int length)
+            public override Task WriteAsync(ParquetRowGroupWriter rowGroup, DataField field, int length, CancellationToken ct)
             {
                 var result = new byte[]?[length];
                 for (int i = 0; i < length; i++)
                     result[i] = _s.ValidityMask.IsNull(i) ? null : _s.GetSpan(i).ToArray();
-                return result;
+                return rowGroup.WriteAsync(field, result!);
             }
         }
 
@@ -758,25 +754,27 @@ namespace Glacier.Polaris.IO
         {
             private readonly BinarySeries _s;
             public NonNullBinaryColData(BinarySeries s) => _s = s;
-            public override Array GetValues(int length)
+            public override Task WriteAsync(ParquetRowGroupWriter rowGroup, DataField field, int length, CancellationToken ct)
             {
                 var result = new byte[length][];
                 for (int i = 0; i < length; i++)
                     result[i] = _s.GetSpan(i).ToArray();
-                return result;
+                return rowGroup.WriteAsync(field, result);
             }
         }
 
         private sealed class NullStringColData : ColData
         {
-            public override Array GetValues(int length) => new string?[length];
+            public override Task WriteAsync(ParquetRowGroupWriter rowGroup, DataField field, int length, CancellationToken ct)
+                => rowGroup.WriteAsync(field, new string?[length]!);
         }
 
         private sealed class StringArrayColData : ColData
         {
             private readonly string?[] _values;
             public StringArrayColData(string?[] values) => _values = values;
-            public override Array GetValues(int length) => _values.Length == length ? _values : _values[..length];
+            public override Task WriteAsync(ParquetRowGroupWriter rowGroup, DataField field, int length, CancellationToken ct)
+                => rowGroup.WriteAsync(field, (_values.Length == length ? _values : _values[..length])!);
         }
 
         private sealed class NonNullStringArrayColData : ColData
@@ -788,7 +786,8 @@ namespace Glacier.Polaris.IO
                 for (int i = 0; i < values.Length; i++)
                     _values[i] = values[i] ?? string.Empty;
             }
-            public override Array GetValues(int length) => _values.Length == length ? _values : _values[..length];
+            public override Task WriteAsync(ParquetRowGroupWriter rowGroup, DataField field, int length, CancellationToken ct)
+                => rowGroup.WriteAsync(field, _values.Length == length ? _values : _values[..length]);
         }
 
         private static string SerializeNestedValueToJson(ISeries series, int row)
