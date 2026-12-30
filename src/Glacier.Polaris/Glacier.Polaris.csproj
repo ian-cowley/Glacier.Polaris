@@ -4,8 +4,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <!-- NuGet Packaging Properties -->
-    <Version>1.2.11</Version>
-    <PackageReleaseNotes>v1.2.11: Fixed Utf8StringSeries.Take (batch and single-element) and Utf8ViewSeries->Utf8StringSeries Take/CopyTo to grow the underlying UTF-8 byte buffer dynamically and preserve monotonic offsets across skipped-null slots, eliminating InvalidOperationException when group-by keys or taken strings exceed 16 B average.</PackageReleaseNotes>
+    <Version>1.2.12</Version>
+    <PackageReleaseNotes>v1.2.12: Migrated Parquet.Net from 5.6.1 to 6.1.0 using typed zero-boxing ReadAsync&lt;T&gt;/WriteAsync&lt;T&gt; APIs and await using resource disposal (preserving full Native AOT compatibility and zero warnings).</PackageReleaseNotes>
     <PackageId>Glacier.Polaris</PackageId>
     <Authors>Ian Cowley</Authors>
     <Company>Glacier</Company>

@@ -1,10 +1,8 @@
 using System;
 using System.IO;
-using System.Linq;
 using System.Threading.Tasks;
 using Glacier.Polaris;
 using Parquet;
-using Parquet.Data;
 using Parquet.Schema;
 using Xunit;
 
@@ -26,13 +24,13 @@ namespace Glacier.Polaris.Tests
 
             using (Stream fileStream = File.Create(path))
             {
-                using (var writer = await ParquetWriter.CreateAsync(schema, fileStream))
+                await using (var writer = await ParquetWriter.CreateAsync(schema, fileStream))
                 {
                     using (ParquetRowGroupWriter groupWriter = writer.CreateRowGroup())
                     {
-                        await groupWriter.WriteColumnAsync(new DataColumn(idField, new[] { 1, 2, 3 }));
-                        await groupWriter.WriteColumnAsync(new DataColumn(valField, new[] { 10.5, 20.5, 30.5 }));
-                        await groupWriter.WriteColumnAsync(new DataColumn(nameField, new[] { "A", "B", "C" }));
+                        await groupWriter.WriteAsync<int>(idField, new[] { 1, 2, 3 });
+                        await groupWriter.WriteAsync<double>(valField, new[] { 10.5, 20.5, 30.5 });
+                        await groupWriter.WriteAsync(nameField, new[] { "A", "B", "C" });
                     }
                 }
             }

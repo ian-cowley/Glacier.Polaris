@@ -9,7 +9,6 @@ using Glacier.Formats.Arrow;
 using Glacier.Formats.Parquet;
 using Glacier.Polaris.Data;
 using Parquet;
-using Parquet.Data;
 using Parquet.Schema;
 using Xunit;
 
@@ -63,7 +62,7 @@ public class ParquetFormatsInteropTests
 
         // 1. Direct Parquet.Net reader check (verifies metadata, CreatedBy, schema, and values)
         using (var readMs = new MemoryStream(parquetBytes, writable: false))
-        using (var pqReader = await Parquet.ParquetReader.CreateAsync(readMs))
+        await using (var pqReader = await Parquet.ParquetReader.CreateAsync(readMs))
         {
             Assert.Equal("Glacier.Formats 1.0", pqReader.Metadata?.CreatedBy);
             Assert.Equal(2, pqReader.RowGroupCount);
@@ -73,19 +72,24 @@ public class ParquetFormatsInteropTests
 
             using var rg0 = pqReader.OpenRowGroupReader(0);
             Assert.Equal(3, rg0.RowCount);
-            var idCol0 = await rg0.ReadColumnAsync(dataFields[1]);
-            Assert.Equal(new[] { 1, 2, 3 }, (int[])idCol0.Data);
-            var deptCol0 = await rg0.ReadColumnAsync(dataFields[5]);
-            Assert.Equal(new string?[] { "core", null, "search" }, (string?[])deptCol0.Data);
-            var optCol0 = await rg0.ReadColumnAsync(dataFields[6]);
-            Assert.Equal(new int?[] { 10, null, 30 }, (int?[])optCol0.Data);
+            var idCol0 = new int[3];
+            await rg0.ReadAsync<int>(dataFields[1], idCol0.AsMemory());
+            Assert.Equal(new[] { 1, 2, 3 }, idCol0);
+            var deptCol0 = new string?[3];
+            await rg0.ReadAsync(dataFields[5], deptCol0.AsMemory()!);
+            Assert.Equal(new string?[] { "core", null, "search" }, deptCol0);
+            var optCol0 = new int?[3];
+            await rg0.ReadAsync<int>(dataFields[6], optCol0.AsMemory());
+            Assert.Equal(new int?[] { 10, null, 30 }, optCol0);
 
             using var rg1 = pqReader.OpenRowGroupReader(1);
             Assert.Equal(2, rg1.RowCount);
-            var flagCol1 = await rg1.ReadColumnAsync(dataFields[0]);
-            Assert.Equal(new[] { false, true }, (bool[])flagCol1.Data);
-            var optCol1 = await rg1.ReadColumnAsync(dataFields[6]);
-            Assert.Equal(new int?[] { null, 50 }, (int?[])optCol1.Data);
+            var flagCol1 = new bool[2];
+            await rg1.ReadAsync<bool>(dataFields[0], flagCol1.AsMemory());
+            Assert.Equal(new[] { false, true }, flagCol1);
+            var optCol1 = new int?[2];
+            await rg1.ReadAsync<int>(dataFields[6], optCol1.AsMemory());
+            Assert.Equal(new int?[] { null, 50 }, optCol1);
         }
 
         // 2. Polaris IO.ParquetReader check
@@ -129,19 +133,17 @@ public class ParquetFormatsInteropTests
 
         var options = new ParquetOptions
         {
-            UseDictionaryEncoding = false,
-            UseDeltaBinaryPackedEncoding = false
+            CompressionMethod = compression
         };
         using var ms = new MemoryStream();
-        using (var writer = await Parquet.ParquetWriter.CreateAsync(pqSchema, ms, options))
+        await using (var writer = await Parquet.ParquetWriter.CreateAsync(pqSchema, ms, options))
         {
-            writer.CompressionMethod = compression;
             using var rg = writer.CreateRowGroup();
-            await rg.WriteColumnAsync(new DataColumn(flagField, new[] { true, false, true, false }));
-            await rg.WriteColumnAsync(new DataColumn(idField, new[] { 10, 20, 30, 40 }));
-            await rg.WriteColumnAsync(new DataColumn(optField, new int?[] { 100, null, 300, null }));
-            await rg.WriteColumnAsync(new DataColumn(scoreField, new[] { 1.25, 2.5, 3.75, 5.0 }));
-            await rg.WriteColumnAsync(new DataColumn(nameField, new string?[] { "alpha", "beta", null, "delta" }));
+            await rg.WriteAsync<bool>(flagField, new[] { true, false, true, false });
+            await rg.WriteAsync<int>(idField, new[] { 10, 20, 30, 40 });
+            await rg.WriteAsync<int>(optField, new int?[] { 100, null, 300, null });
+            await rg.WriteAsync<double>(scoreField, new[] { 1.25, 2.5, 3.75, 5.0 });
+            await rg.WriteAsync(nameField, new string?[] { "alpha", "beta", null, "delta" }!);
         }
 
         var batch = FormatsParquetReader.ReadBytes(ms.ToArray());

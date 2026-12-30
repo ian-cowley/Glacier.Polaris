@@ -1,5 +1,15 @@
 # Changelog
 
+## v1.2.12 (2026-12-30)
+
+- Migrated `Parquet.Net` from `5.6.1` to `6.1.0` across `IO.ParquetReader`, `IO.ParquetWriter`, and Parquet tests, switching to typed `ReadAsync<T>` / `WriteAsync<T>` and `await using` async disposal while keeping full Native AOT compatibility.
+
+## v1.2.9–v1.2.11
+
+- `v1.2.11`: Fixed `Utf8StringSeries.Take` and `Utf8ViewSeries -> Utf8StringSeries` `Take`/`CopyTo` buffer growth across skipped-null slots.
+- Aligned `Glacier.Formats` (`2.1.0`), `Glacier.Gpu` (`2.1.0`), and `Glacier.Storage` (`1.3.0`) dependencies (`#45`).
+- Added Vector128/ARM64 NEON optimizations and 5-host 10M-row fleet latency tables (`#39`, `#41`, `#43`).
+
 ## v1.2.8
 
 - Aligned `Glacier.Formats` (`2.0.0`) and `Glacier.Gpu` (`2.0.0`) dependencies.
